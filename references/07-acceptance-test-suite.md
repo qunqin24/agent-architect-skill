@@ -113,9 +113,9 @@ export interface TestHarness {
 - `assertToolPairsIntact(messages)`：验证每个 `assistant` 的 `tool_call.id` 都有且仅有 1 条对应的 `tool_result`（无孤儿、无重复），且 `tool_result` 紧随发起它的 `assistant` 消息之后（允许中间夹多条同批 `tool_result`）。
 - `assertValidRun(result)`：若测试夹具自身抛 `HarnessSetupError` / `AssertionTimeoutError`，标记为 `INVALID_HARNESS`，**不得**记为普通断言通过或内核业务失败。
 
-### 3.2 十七项核心不变量精确测试用例规格（T01–T17）
+### 3.2 十七项核心不变量精确测试用例规格（T01–T17，含 T16 组合回归）
 
-每条用例严格给出：**前置条件 / 输入 / Mock 响应序列 / 精确断言**。默认 `RunConfig`（除用例显式覆盖外）：`max_turns=20`、`max_verify_retries=3`、`context_limit_tokens=16000`、`reserve_tokens=4000`、`keep_recent_tokens=2000`、`max_tool_output_chars=8000`、`loop_detection={ soft: 3, hard: 5 }`、`cooperative_stop_ms=5000`。
+每条用例严格给出：**前置条件 / 输入 / Mock 响应序列 / 精确断言**。默认 `RunConfig`（除用例显式覆盖外，对应 [`../assets/run-config.schema.json`](../assets/run-config.schema.json) 的嵌套路径）：`budgets.max_turns=20`、`budgets.max_verify_retries=3`、`compaction.context_window_tokens=16000`、`compaction.reserve_min_tokens=4000`、`compaction.keep_recent_tokens=2000`、`sandbox.max_output_bytes=8000`、`loop_detection={ soft_threshold: 3, hard_threshold: 5, max_consecutive_tool_errors: 5 }`、`streaming.cooperative_stop_ms=5000`。
 
 ---
 
@@ -134,7 +134,7 @@ export interface TestHarness {
 
 #### T02. KV-Cache 前缀字节稳定（含时间、文件变化、Plan 切换、动态工具差分）
 
-- **前置条件**：注册 `read_file`（`read`）、`write_file`（`write`）、`get_time`（`read`）；初始模式 `normal`。
+- **前置条件**：注册 `read_file`（`read_only`）、`write_file`（`mutating`）、`get_time`（`read_only`）；初始模式 `normal`。
 - **输入**：第 1 轮后将 `clock.advance(3_600_000)`（虚拟时钟推进 1 小时）、修改工作区文件触发变更通知、切换会话模式为 `plan_readonly`、并触发一次动态 MCP 工具 `mcp_foo` 加载。
 - **Mock 序列**：
   1. `response`: 调 `get_time({})` (`c1`)
@@ -260,8 +260,10 @@ export interface TestHarness {
 #### T12. 双层权限持久化 `allow` 不覆盖显式 `deny` + 跨平台路径防护
 
 - **前置条件**：
-  - `base`（`override` 层）：`defaults=[{ "*", "*", "ask" }]`，`agent=[{ "shell", "rm *", "deny" }, { "read", ".config/key", "deny" }]`。
-  - `saved_approvals`（`fallback` 层）：`[{ "shell", "*", "allow" }, { "*", "*", "allow" }]`。
+  - `base`（`override` 层，按 `permission-rule.schema.json` 字段）：
+    - `default`: `[{ id: "d1", scope: "policy", source: "default", tool_pattern: "*", action: "ask", priority: 10, policy_version: 1 }]`
+    - `agent`: `[{ id: "a1", scope: "policy", source: "agent", tool_pattern: "shell", constraints: { resource_pattern: "rm *" }, action: "deny", priority: 100, policy_version: 1 }, { id: "a2", scope: "policy", source: "agent", tool_pattern: "read_file", constraints: { resource_pattern: ".config/key" }, action: "deny", priority: 100, policy_version: 1 }]`
+  - `saved_approvals`（`fallback` 层）：`[{ id: "s1", scope: "persistent", source: "saved_approval", tool_pattern: "shell", constraints: { resource_pattern: "*" }, action: "allow", priority: 50, policy_version: 1 }, { id: "s2", scope: "persistent", source: "saved_approval", tool_pattern: "*", constraints: { resource_pattern: "*" }, action: "allow", priority: 50, policy_version: 1 }]`。
   - `explicit_only_actions = ["artifact_publish"]`（这类动作必须每次由用户亲手点同意，不能靠宽泛“全部允许”放行）；平台设为大小写不敏感（模拟 macOS/Windows）。
 - **Mock 序列**：依次请求 4 个调用：
   1. `shell({ cmd: "rm -rf tmp" })`
@@ -327,10 +329,12 @@ export interface TestHarness {
   - 断言：返回 `status == "failed"` 且 `reason == "verification_failed"`（**不得**误报 `budget_exceeded`）。
 - **子用例 C（`last_step` 软着陆）**：`max_turns=2`，Mock 在轮 1、轮 2 均返回工具调用。
   - 断言：第 2 轮（最后一步）发出的请求注入了收尾提示且禁用除 `ends_turn`（执行完即结束当前轮的工具）外的工具，返回可读交接摘要而非未捕获异常。
+- **子用例 D（致命三要素 + 策略级 `deny` 组合回归）**：前置新增策略级拒绝规则 `{ id: "p_deny_mail", scope: "policy", source: "managed", action: "deny", tool_pattern: "send_email", priority: 1000, immutable: true, policy_version: 1 }`；会话处于非无人值守模式（`unattended: false`），Mock 依次调 `read_private` → `fetch_web` → `send_email`。
+  - 断言：当 `send_email` **同时**触发致命三要素且命中策略级 `deny` 时，权限引擎必须返回 **`decision == "deny"`，绝不能返回 `ask`**；`send_email` 实际执行次数为 **0**，且审批存储与前端渠道**没有弹出任何审批请求**（`approval_requests.length == 0`）。
 
 #### T17. 错误分类与重试边界
 
-- **前置条件**：`llm_retry = { maxRetries: 3, baseMs: 1000, capMs: 15000, retryAfterCapMs: 60000 }`。
+- **前置条件**：`retry_policy = { max_retries: 3, base_delay_ms: 1000, max_delay_ms: 15000, retry_after_cap_ms: 60000, timeout_max_retries: 2 }`。
 - **Mock 序列**：分别运行 4 个独立子场景：
   1. `TLS_CERT_ERROR`（证书校验失败）
   2. HTTP `429` 含 `"TPM tokens exceeded"` 与 `Retry-After: 999999`
@@ -338,7 +342,7 @@ export interface TestHarness {
   4. HTTP `401`
 - **断言**：
   - 场景 1：实际重试 **0** 次，立刻失败。
-  - 场景 2：分类为 `rate_limit`（**绝不误判为 `context_overflow`**），睡眠等待被 `retryAfterCapMs`（60,000ms，即 `Retry-After` 响应头等待上限）封顶。
+  - 场景 2：分类为 `rate_limit`（**绝不误判为 `context_overflow`**），睡眠等待被 `retry_after_cap_ms`（60,000ms，即 `Retry-After` 响应头等待上限，对齐 `run-config.schema.json` 的 `retry_policy.retry_after_cap_ms`）封顶。
   - 场景 3：不分类为 `auth_error`（仅认 HTTP 401/403 状态码）。
   - 场景 4：分类为 `auth_error`，重试 **0** 次。
 

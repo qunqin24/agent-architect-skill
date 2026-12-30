@@ -6,7 +6,7 @@
 
 ## 快速安装
 
-推荐使用 `npx skills` 一键安装（自动识别本仓库中的 `智能体架构师` Skill）：
+推荐使用 `npx skills` 一键安装（安装后得到的 Skill 标识名为 `agent-architect`，对应 `SKILL.md` frontmatter 中的 `name: agent-architect`）：
 
 ```bash
 # 安装到当前项目
@@ -20,9 +20,15 @@ npx skills add qunqin24/agent-architect-skill -g
 - **手动安装**：将本仓库克隆或复制到对应工具的 `skills/agent-architect/` 目录，在对话中要求按 `SKILL.md` 从零构建、扩展、审计或排查你的 Agent 项目。
 - **仅支持单提示词的环境**：直接读取或粘贴 `SKILL-SINGLE-FILE.md`。
 
+## 三档工程等级（按规模裁剪，安全底线不缩水）
+
+- **`Lite`（原型 / 个人工具）**：最小主循环（02 核心）+ 原子工具与强制安全权限（04 核心）+ 基础 Mock 测试（07 核心），内存/单文件状态即可；**不强制**重型持久化、双时间轴记忆、多 Agent、MCP、快照或生产评测，但权限 `deny > ask > allow`、输出截断拒绝执行整批工具、凭据不进上下文依然 100% 保留。
+- **`Standard`（正式产品）**：完整 `01–07` 内核 + 按需从 `08–14` 中挑选确实用到的 1–2 个扩展。
+- **`Production`（长期运行 / 商业产品）**：完整 `01–07` 内核 + 按产品形态矩阵叠加全部对应的 `08–14` 生产级扩展。
+
 ## 为什么做这套 Skill？
 
-- **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 仅 234 行，负责模式路由（新建 / 扩展 / 审计 / 排错）与能力矩阵导航；施工时每次只读取当前 1 个模块。
+- **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 负责模式路由（新建 / 扩展 / 审计 / 排错）、三档工程等级（`Lite` / `Standard` / `Production`）与能力矩阵导航；施工时每次只读取当前 1 个模块。
 - **每个模块统一 8 段式工程规格**：核心问题 → 为什么这么设计（第一性原理与踩坑权衡）→ 最优实现方案（数据结构/状态机/伪代码）→ 正反例对比 → 分步施工 → 硬性验收门禁 → 反借口表 → 上层扩展接口。
 - **专为弱模型防跑偏设计**：内置 `.agent-kernel-progress.md` 施工账本、零 API 依赖的 Mock-Model 自动验收门禁，以及提前堵死常见偷懒路径的反借口表（Anti-Rationalization Table）。
 - **覆盖市面上所有主流 Agent 产品形态**：Coding Agent、通用个人助手、浏览器/桌面 Computer-Use Agent、Deep Research Agent、多渠道机器人、企业工作流/客服 Agent、7×24 自治后台 Agent。
@@ -31,9 +37,9 @@ npx skills add qunqin24/agent-architect-skill -g
 
 ```text
 .
-├── SKILL.md                                           # 总控入口与渐进披露路由（234 行）
+├── SKILL.md                                           # 总控入口与渐进披露路由（254 行）
 ├── SKILL-SINGLE-FILE.md                               # 单文件合并兜底版（用于不支持多文件读取的环境）
-├── references/                                        # 14 份深度工程模块（共 6,864 行）
+├── references/                                        # 14 份深度工程模块（共 6,999 行）
 │   ├── 01-data-model-and-storage.md                   # 内核：Session→Message→Part、6 态 ToolPart、Append-Only 日志
 │   ├── 02-agent-loop-and-control-flow.md              # 内核：主循环、流式打断、死循环熔断、带版本 Steering
 │   ├── 03-context-and-compaction.md                   # 内核：KV-Cache 前缀冻结、大结果落盘、结构化压缩与确定性兜底
@@ -48,7 +54,7 @@ npx skills add qunqin24/agent-architect-skill -g
 │   ├── 12-background-tasks-routines-and-triggers.md   # 扩展：后台异步任务、Cron 例程、Webhook 触发、静默时段
 │   ├── 13-channels-hitl-and-ux-streaming.md           # 扩展：多渠道网关、seq 断线续传、审批草稿提交分离、语音打断
 │   └── 14-evals-observability-and-production-ops.md   # 扩展：轨迹脱敏、二元 Judge 校准、回归门禁与受控自改进
-└── assets/                                            # 8 份机器可读资产（共 1,309 行）
+└── assets/                                            # 8 份机器可读资产（共 1,310 行）
     ├── session-message-part.schema.json               # JSON Schema (Draft 2020-12)
     ├── event-log.schema.json
     ├── run-config.schema.json

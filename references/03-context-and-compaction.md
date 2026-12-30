@@ -246,7 +246,7 @@ function compact_context(ctx, model_adapter, storage, overflow_recovery = false)
   // Stage 1：确定性旧工具输出裁剪（零 LLM 成本，绝不拆散 tool_call/tool_result 配对）
   pruned_count = prune_old_tool_outputs(ctx.messages[0 .. cut_idx - 1], storage, keep_chars=500)
   if not overflow_recovery and not should_compact(estimate_context_tokens(ctx.messages), ctx.budget):
-    storage.append_event("compaction.completed", { stage: "stage1_prune_only", pruned_count, covered_through_seq: ctx.messages[cut_idx - 1].seq })
+    storage.append_event("compaction.completed", { strategy: "stage1_prune_only", pruned_count, covered_through_seq: ctx.messages[cut_idx - 1].seq })
     return CompactionResult(ok=true, stage="stage1")
 
   // Stage 2：同前缀结构化摘要（沿用 frozen_prefix，末尾追加 compaction-prompt.md）

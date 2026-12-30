@@ -107,6 +107,7 @@ export interface BatchApprovalDecision {
   decisions: Array<{
     approval_id: string;
     expected_payload_hash: string; // 客户端回传指纹，防止展示与执行不一致（TOCTOU）
+    // 渠道 UI 裁决命令（注意：非 PermissionRule.action；落盘 ApprovalBinding 时映射 actor_id=resolved_by）
     action: "approved_once" | "approved_session" | "approved_always" | "denied";
     note?: string;
   }>;

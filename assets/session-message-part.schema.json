@@ -103,16 +103,17 @@
           "items": { "type": "string", "enum": ["read_private", "saw_untrusted"] }
         },
         "usage_totals": {
-          "allOf": [
-            { "$ref": "#/$defs/TokenUsage" },
-            {
-              "type": "object",
-              "required": ["cost_usd"],
-              "properties": {
-                "cost_usd": { "type": "number", "minimum": 0 }
-              }
-            }
-          ]
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "reasoning", "cache_read", "cache_write", "cost_usd"],
+          "properties": {
+            "input": { "type": "integer", "minimum": 0 },
+            "output": { "type": "integer", "minimum": 0 },
+            "reasoning": { "type": "integer", "minimum": 0 },
+            "cache_read": { "type": "integer", "minimum": 0 },
+            "cache_write": { "type": "integer", "minimum": 0 },
+            "cost_usd": { "type": "number", "minimum": 0 }
+          }
         },
         "created_at": { "type": "integer", "minimum": 0 },
         "updated_at": { "type": "integer", "minimum": 0 }

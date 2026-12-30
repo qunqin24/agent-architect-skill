@@ -117,6 +117,7 @@
 export type MemoryScope = "session" | "user" | "workspace" | "global";
 export type TrustLevel  = "user_verified" | "system_verified" | "agent_inferred" | "untrusted_external";
 
+// 注：MemoryRecord 属记忆子系统自有结构，落盘/传输时映射为 snake_case
 export interface MemoryRecord {
   id: string;                         // "mem_<ulid>"（按时间排序的唯一 ID）
   tenantId: string;
@@ -156,7 +157,7 @@ export type MemoryQueryResult =
         │ 通过
         ▼
 [2. 是否低信任 / 污点 / 跨层提升?]
-        ├── 是，且无匹配 payloadHash 的有效审批 ──► 写入草案区 (PendingApproval)，正式查询永不召回
+        ├── 是，且无匹配 payload_hash 的有效审批 ──► 写入草案区 (PendingApproval)，正式查询永不召回
         │
         └── 否（或已获审批）
                 │
@@ -313,7 +314,7 @@ export interface KnowledgeRetriever {
          2) 形成跨会话持久化提示词注入投毒。
 ```
 
-**正例**：会话日志与长期记忆物理分离；写入必须经过 Schema 校验 + 密钥扫描；来自 `saw_untrusted` 污点会话或跨层提升的候选一律落入待审草案区，人工批准且绑 `payloadHash` 后才入正式记忆。
+**正例**：会话日志与长期记忆物理分离；写入必须经过 Schema 校验 + 密钥扫描；来自 `saw_untrusted` 污点会话或跨层提升的候选一律落入待审草案区，人工批准且绑 `payload_hash` 后才入正式记忆。
 
 ### 反例 2：单时间轴覆盖删除，丢失历史真相且残留脏摘要
 

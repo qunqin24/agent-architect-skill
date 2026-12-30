@@ -84,6 +84,7 @@
 ```ts
 export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "timed_out" | "unknown_outcome";
 
+// 注：JobHandle、WakeNotification 属后台调度子系统自有结构，落盘/传输时映射为 snake_case
 export interface JobHandle {
   jobId: string;                   // 形如 "job_<ulid>"（带时间序的全局唯一 ID）
   parentSessionId: string;
@@ -126,7 +127,7 @@ def finalize_job(job_id: str, final_status: JobStatus, summary: str, fencing_tok
             return  # 旧 Worker 租约已失效，严禁覆盖新状态
         if job.status == "cancelled":
             # 迟到回执只写入审计历史，绝不复活已取消的目标
-            event_log.append("job.late_receipt_archived", {"jobId": job_id, "summary": summary})
+            event_log.append("job.late_receipt_archived", {"job_id": job_id, "summary": summary})
             return
         job.status = final_status
         job.completedAt = now_ms()
@@ -146,6 +147,7 @@ def finalize_job(job_id: str, final_status: JobStatus, summary: str, fencing_tok
 ### 3.2 定时任务调度（Cron Schedules）
 
 ```ts
+// 注：CronSchedule 属调度子系统自有结构，落盘/传输时映射为 snake_case
 export interface CronSchedule {
   scheduleId: string;
   name: string;
@@ -181,6 +183,7 @@ export interface CronSchedule {
 ### 3.3 事件驱动触发器（Webhook / 文件监听 / 队列 / 外部事件）
 
 ```ts
+// 注：TriggerConfig 属触发器子系统自有结构，落盘/传输时映射为 snake_case
 export interface TriggerConfig {
   triggerId: string;
   source: "webhook" | "file_watch" | "queue_consumer" | "repo_event" | "custom";
@@ -255,6 +258,7 @@ export type WorkflowState =
   | "cancelled"
   | "dead_letter";
 
+// 注：WorkflowStepRecord、WorkflowInstance 属工作流子系统自有结构，落盘/传输时映射为 snake_case
 export interface WorkflowStepRecord {
   stepKey: string;                 // 稳定确定性键，如 "fetch_pr#1"
   idempotencyKey: string;          // "${workflowId}:${stepKey}"
@@ -298,13 +302,14 @@ export interface WorkflowInstance {
 ### 3.5 静默时段（Quiet Hours）与速率/预算防刷护栏
 
 ```ts
+// 对齐 run-config.schema.json 中的 quiet_hours 字段名（snake_case）
 export interface QuietHoursPolicy {
   enabled: boolean;
   timezone: string;                // 如 "Asia/Shanghai"
-  startLocalTime: string;          // "23:00"
-  endLocalTime: string;            // "07:00"（支持跨午夜）
+  start_local_time: string;        // "23:00"
+  end_local_time: string;          // "07:00"（支持跨午夜）
   behavior: "run_silently_digest" | "pause_execution"; // 默认 "run_silently_digest"
-  allowUrgentSeverities: Array<"critical" | "security_alert">; // 紧急告警可穿透静默
+  allow_urgent_severities: Array<"critical" | "security_alert">; // 紧急告警可穿透静默
 }
 
 export interface RateGuardConfig {
@@ -322,7 +327,7 @@ export interface RateGuardConfig {
 
 **静默时段分流逻辑**：
 
-- 推荐默认使用 `run_silently_digest`：夜间照常执行巡检、备份、总结、测试，并把完整报告写入 `digest_queue`（汇总队列）；不属于 `allowUrgentSeverities` 的通知全部静默挂起，等次日 `endLocalTime` 合并为一条晨间摘要统一推送（对接 [13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)）。
+- 推荐默认使用 `run_silently_digest`：夜间照常执行巡检、备份、总结、测试，并把完整报告写入 `digest_queue`（汇总队列）；不属于 `allow_urgent_severities` 的通知全部静默挂起，等次日 `end_local_time` 合并为一条晨间摘要统一推送（对接 [13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)）。
 
 **熔断器（Circuit Breaker，像家里的漏电保护开关，连续出错时自动断电保护）三态流转**：
 
@@ -397,7 +402,7 @@ schedule_every(minutes=5, fn=lambda: agent.run("巡检线上日志并通知用�
 正确做法：
 - timezone="Asia/Shanghai", overlapPolicy="skip", misfirePolicy="run_once"
 - dryRunVerified=true（先通过已知答案样例验收才允许上线）
-- quietHours: 23:00–07:00 run_silently_digest（仅 critical/security_alert 穿透）
+- quiet_hours: 23:00–07:00 run_silently_digest（仅 critical/security_alert 穿透）
 - rateGuard: 连续失败 3 次自动熔断开路 15 分钟 + 每日 Token/成本硬封顶
 ```
 

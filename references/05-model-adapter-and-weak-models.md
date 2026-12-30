@@ -64,7 +64,7 @@
 | **显式缓存断点协议（Cache Breakpoint）** | `explicit_breakpoint` | 完整启用显式断点（上限 `4`），按“工具末尾 → 系统首尾 → 消息尾部”顺序放置。 |
 | **自动前缀缓存协议（Automatic Prefix Caching）** | `automatic_prefix` | 服务端自动按前缀匹配缓存，**跳过显式断点注入**。 |
 | **仅支持系统提示与消息断点的缓存协议** | `system_and_message_breakpoint` | 忽略工具定义上的断点，仅启用 `targets: ["system", "messages"]`。 |
-| **仅使用最后一个断点的缓存协议** | `last_breakpoint_only` | 只认请求里的最后一个断点。如果在消息尾部自动打点，每轮对话都会让该断点位置变化，导致重写整段缓存反而更贵，因此**禁止尾部自动打点**（`cacheTailEnabled: false`）。 |
+| **仅使用最后一个断点的缓存协议** | `last_breakpoint_only` | 只认请求里的最后一个断点。如果在消息尾部自动打点，每轮对话都会让该断点位置变化，导致重写整段缓存反而更贵，因此**禁止尾部自动打点**（`cache_tail_enabled: false`，对齐 `run-config.schema.json` 的 `kv_cache.cache_tail_enabled`）。 |
 
 此外，一次性辅助请求（如压缩摘要或分支摘要）必须强制设置 `cacheRetention: "none"`（除非明确复用原前缀做原地压缩，见 [03 上下文与压缩](./03-context-and-compaction.md)），防止白白支付高额缓存写入费用。
 
@@ -137,7 +137,7 @@ export interface ModelCapabilities {
   promptCacheMode: PromptCacheMode;
   maxCacheBreakpoints: number;        // 显式断点模式下默认 4
   cacheTargets: Array<"tools" | "system" | "messages">;
-  cacheTailEnabled: boolean;          // last_breakpoint_only 协议必须设为 false
+  cache_tail_enabled: boolean;        // 对齐 run-config.schema.json kv_cache.cache_tail_enabled；last_breakpoint_only 协议必须设为 false
   vision: boolean;
   pdfInput: boolean;
   audioInput: boolean;
@@ -213,7 +213,7 @@ function inject_cache_breakpoints(req: ModelRequest, caps: ModelCapabilities):
 
   // 按协议族收敛允许的目标与尾部策略
   targets = caps.cacheTargets
-  allow_tail = caps.cacheTailEnabled
+  allow_tail = caps.cache_tail_enabled
   if caps.promptCacheMode == "system_and_message_breakpoint":
     targets = targets.filter(t => t != "tools")      // 该协议忽略工具定义断点
   if caps.promptCacheMode == "last_breakpoint_only":

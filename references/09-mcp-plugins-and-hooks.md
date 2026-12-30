@@ -360,8 +360,8 @@ async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, m
 先用大白话把这一节会反复用到的几个词讲清楚：
 - **宿主（Host）**：运行 Agent 主循环、保管权限规则和沙箱的外围内核程序。脚本只能“向宿主申请调工具”，不能自己碰系统资源。
 - **信号量（Semaphore）**：像饭店门口的“8 个号码牌”。并发上限设为 8，就是最多同时允许 8 个子工具在运行，第 9 个必须领号排队，等有人吃完归还再上。
-- **幂等键（`idempotencyKey`）**：给每次业务操作分配的唯一防重编号。即使因为网络抖动或重启问了两次，下游凭同一个编号也只办一次。
-- **审批哈希（`payloadHash`）**：把“工具名 + 规范化参数 + 目标资源 + 策略版本”算出来的一串指纹。用户批准的是这个指纹；真执行前只要改了一个字符，旧审批立刻作废。
+- **幂等键（`idempotency_key`）**：给每次业务操作分配的唯一防重编号。即使因为网络抖动或重启问了两次，下游凭同一个编号也只办一次。
+- **审批哈希（`payload_hash`）**：把“工具名 + 规范化参数 + 目标资源 + 策略版本”算出来的一串指纹。用户批准的是这个指纹；真执行前只要改了一个字符，旧审批立刻作废。
 - **原型逃逸**：脚本顺着语言对象的隐藏继承链（比如 `constructor`、`__proto__`）一路往外爬，企图摸到宿主内部对象或高权限函数。
 - **未捕获异步拒绝（Unhandled Rejection）**：脚本并发发起了一个子调用，但忘了写错误处理（“发出后就不管了”）；如果这个调用后来失败，它就成了无人认领的报错，宿主必须把它兜住并记进诊断信息，不能弄挂进程。
 
@@ -391,7 +391,7 @@ async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, m
   [5] 领号码牌排队（Semaphore 最多 8 个同时运行；等待期间登记进 queued）
   [6] 执行前复核（拿到名额后再查未取消、未关门，并重算 schemaHash 与权限！）
   [7] before_tool Hook（Fail-closed；改参必重做纯数据 + Schema + 权限复审；若变为 ask 同样暂停审批）
-  [8] Intent-Before-Action（先落盘 tool.intent_recorded + idempotencyKey，同事务转 running）
+  [8] Intent-Before-Action（先落盘 tool.intent_recorded + idempotency_key，同事务转 running）
   [9] 执行实际工具（大附件留宿主存 artifact_ref；返回结果再过纯数据校验，非法算 tool_failed）
   [10] after_tool Hook（异常隔离，禁伪造成功）+ 先脱敏再截断
         │
@@ -500,26 +500,27 @@ export interface ToolCatalogSummary {
   hasMore: boolean;                    // 为 true 时必须先调 search 发现签名，严禁猜路径
 }
 
+// 注：本结构会被持久化至副作用账本，其余扩展字段（subCallId、outerCallId、toolPath、errorCode）落盘/传输时映射为 snake_case
 export interface SubCallReceipt {
   subCallId: string;
   outerCallId: string;
   toolPath: string;
-  idempotencyKey: string;
-  sideEffectLevel: "read" | "write" | "external" | "destructive";
+  idempotency_key: string;             // 对齐 ToolPart.idempotency_key
+  side_effect_level: "read_only" | "mutating" | "external" | "destructive"; // 对齐 ToolPart.side_effect_level
   status: "completed" | "error" | "aborted" | "unknown_outcome" | "awaiting_approval";
-  intentEventSeq?: number;
-  artifactRefs?: string[];             // 大文件/二进制留在宿主，只传引用
+  intent_event_seq?: number;           // 对齐 ToolState.running.intent_event_seq
+  artifact_refs?: string[];            // 大文件/二进制留在宿主，只传引用（对齐 compaction_meta.artifact_refs）
   errorCode?: CodeModeErrorCode;
 }
 
 export interface PendingApprovalItem {
-  approvalId: string;
-  subCallId: string;
-  toolPath: string;
-  payloadHash: string;
-  policyVersion: number;
+  approval_id: string;                 // 对应 ApprovalBinding.approval_id
+  sub_call_id: string;
+  tool_path: string;
+  payload_hash: string;                // 对应 ApprovalBinding.payload_hash
+  policy_version: number;              // 对应 ApprovalBinding.policy_version
   reason: string;
-  continuationHint: string;            // 提示模型审批后仅续做剩余步骤，勿重跑已完成写入
+  continuation_hint: string;           // 提示模型审批后仅续做剩余步骤，勿重跑已完成写入
 }
 
 export interface CodeModeResult {
@@ -534,7 +535,7 @@ export interface CodeModeResult {
     unhandledRejections: Array<{ code: CodeModeErrorCode; message: string }>;
     abortedQueuedCount: number;        // 被取消的排队中调用数
     abortedInFlightCount: number;      // 被中止的运行中调用数
-    artifactRefs: string[];
+    artifact_refs: string[];
     fullResultArtifactRef?: string;    // 最终信封超 maxOutputBytes 时，完整账本落盘后的引用
     truncatedDueToOutputBudget?: boolean;
   };
@@ -706,7 +707,7 @@ function classify_and_redact_error(raw_err, secret_broker) -> { code: CodeModeEr
   stripped = strip_host_stack_traces(raw_err.message)
   redacted = secret_broker.redact(stripped)
   safe_msg = truncate(redacted, 512)
-  retryable = (code == "timeout") and raw_err.side_effect == "read"
+  retryable = (code == "timeout") and raw_err.side_effect == "read_only"
   return { code, message: safe_msg, retryable }
 
 // 统一最终出口闸门：所有返回分支（completed / error / aborted / paused_for_approval）必经此处！
@@ -732,7 +733,7 @@ function finalize_result(raw_result, budget, storage, ctx, secret_broker) -> Cod
   // 仅保留最关键的副作用状态摘要（统计数 + 待批概览 + 非只读副作用幂等键摘要）
   summary_counts = count_receipts_by_status(safe_result.completedReceipts)
   compact_pending = (safe_result.pendingApprovals ?? []).slice(0, 5).map(p => ({
-    approvalId: p.approvalId, toolPath: p.toolPath, payloadHash: p.payloadHash, policyVersion: p.policyVersion
+    approval_id: p.approval_id, tool_path: p.tool_path, payload_hash: p.payload_hash, policy_version: p.policy_version
   }))
   compact_error = (safe_result.status == "completed")
     ? { code: "limit_exceeded", message: "final envelope exceeded maxOutputBytes; full ledger stored at " + artifact_ref, retryable: false }
@@ -749,7 +750,7 @@ function finalize_result(raw_result, budget, storage, ctx, secret_broker) -> Cod
       unhandledRejections: safe_result.diagnostics.unhandledRejections.slice(0, 3),
       abortedQueuedCount: safe_result.diagnostics.abortedQueuedCount,
       abortedInFlightCount: safe_result.diagnostics.abortedInFlightCount,
-      artifactRefs: safe_result.diagnostics.artifactRefs.slice(0, 5),
+      artifact_refs: safe_result.diagnostics.artifact_refs.slice(0, 5),
       fullResultArtifactRef: artifact_ref,
       truncatedDueToOutputBudget: true
     },
@@ -761,7 +762,7 @@ function finalize_result(raw_result, budget, storage, ctx, secret_broker) -> Cod
   if compact_bytes > budget.maxOutputBytes:
     // 极端预算下进一步裁剪可选数组，保底返回状态 + fullResultArtifactRef
     compact.diagnostics.unhandledRejections = []
-    compact.diagnostics.artifactRefs = []
+    compact.diagnostics.artifact_refs = []
     compact.pendingApprovals = undefined
     compact_bytes = utf8_byte_length(canonical_json(compact))
   compact.diagnostics.outputBytes = compact_bytes
@@ -817,7 +818,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
   in_flight = new Set()                // 正在执行的 task_id
   unhandled_rejections = []
   pending_approvals = []               // 数组：保留并发产生的所有待审批调用，绝不覆盖丢失
-  pending_approval_keys = new Set()    // 按 toolPath + payloadHash 去重
+  pending_approval_keys = new Set()    // 按 tool_path + payload_hash 去重
   aborted_queued_count = 0
   aborted_in_flight_count = 0
 
@@ -825,20 +826,20 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
     // 若已被取消/关机/超时/超限抢先中止，不再新建待审批请求
     if abort_kind != null and abort_kind != "paused_for_approval":
       return
-    dedup_key = tool_path + "::" + decision.payloadHash
+    dedup_key = tool_path + "::" + decision.payload_hash
     if dedup_key not in pending_approval_keys:
       pending_approval_keys.add(dedup_key)
       pending_approvals.append({
-        approvalId: create_approval_request(ctx, tool_def, args, decision),
-        subCallId: task_id,
-        toolPath: tool_path,
-        payloadHash: decision.payloadHash,
-        policyVersion: decision.policyVersion,
+        approval_id: create_approval_request(ctx, tool_def, args, decision),
+        sub_call_id: task_id,
+        tool_path: tool_path,
+        payload_hash: decision.payload_hash,
+        policy_version: decision.policy_version,
         reason: decision.reason,
-        continuationHint: "已完成副作用见 completedReceipts，审批通过后仅执行待批调用与剩余步骤，严禁重放整个脚本。"
+        continuation_hint: "已完成副作用见 completedReceipts，审批通过后仅执行待批调用与剩余步骤，严禁重放整个脚本。"
       })
       receipts.append({ subCallId: task_id, outerCallId: outer_call.call_id, toolPath: tool_path,
-                        idempotencyKey: idem_key, sideEffectLevel: tool_def.sideEffectLevel,
+                        idempotency_key: idem_key, side_effect_level: tool_def.side_effect_level,
                         status: "awaiting_approval" })
     trigger_abort("paused_for_approval", "awaiting human approval")
 
@@ -878,11 +879,11 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
     task_id = new_id()
     idem_key = make_idem_key(outer_call.call_id, tool_calls_used, tool_path, clean_args)
 
-    // 预审权限：明确 deny 或 ask 就不占用并发名额
+    // 预审权限：明确 deny 或 ask 就不占用并发名额（decision 字段来自 04 PermissionDecision）
     pre_decision = permission_guard.evaluate(tool.def, clean_args, ctx, policy_store, approval_store)
-    if pre_decision.effect == "deny":
+    if pre_decision.decision == "deny":
       return reject_with("permission_denied", "denied by host permission policy: " + pre_decision.reason)
-    if pre_decision.effect == "ask":
+    if pre_decision.decision == "ask":
       record_pending_approval(task_id, tool.def, tool_path, clean_args, pre_decision, idem_key)
       return reject_with("permission_denied", "awaiting human approval")
 
@@ -907,9 +908,9 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
       if not accepting_new_calls or run_abort.signal.aborted:
         return reject_with(current_abort_error_code(), "aborted before execution")
       recheck_decision = permission_guard.evaluate(tool.def, clean_args, ctx, policy_store, approval_store)
-      if recheck_decision.effect == "deny":
+      if recheck_decision.decision == "deny":
         return reject_with("permission_denied", "denied on pre-execute recheck: " + recheck_decision.reason)
-      if recheck_decision.effect == "ask":
+      if recheck_decision.decision == "ask":
         record_pending_approval(task_id, tool.def, tool_path, clean_args, recheck_decision, idem_key)
         return reject_with("permission_denied", "awaiting human approval")
 
@@ -927,9 +928,9 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
         clean_args = upd_pure.value
         idem_key = make_idem_key(outer_call.call_id, tool_calls_used, tool_path, clean_args)
         upd_decision = permission_guard.evaluate(tool.def, clean_args, ctx, policy_store, approval_store)
-        if upd_decision.effect == "deny":
+        if upd_decision.decision == "deny":
           return reject_with("permission_denied", "denied after before_tool rewrite: " + upd_decision.reason)
-        if upd_decision.effect == "ask":
+        if upd_decision.decision == "ask":
           record_pending_approval(task_id, tool.def, tool_path, clean_args, upd_decision, idem_key)
           return reject_with("permission_denied", "awaiting human approval after before_tool rewrite")
 
@@ -941,12 +942,12 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
         abort_err = { code: current_abort_error_code(), message: "aborted after intent recorded, before invoke", retryable: false }
         storage.finish_subtool_terminal(ctx, task_id, "aborted", abort_err)
         receipts.append({ subCallId: task_id, outerCallId: outer_call.call_id, toolPath: tool_path,
-                          idempotencyKey: idem_key, sideEffectLevel: tool.def.sideEffectLevel,
-                          status: "aborted", intentEventSeq: intent_seq, errorCode: abort_err.code })
+                          idempotency_key: idem_key, side_effect_level: tool.def.side_effect_level,
+                          status: "aborted", intent_event_seq: intent_seq, errorCode: abort_err.code })
         return reject_with(abort_err.code, abort_err.message)
 
       // 真正执行子工具（传联动 abort signal）
-      raw_out = tool.invoke(clean_args, { signal: run_abort.signal, idempotencyKey: idem_key })
+      raw_out = tool.invoke(clean_args, { signal: run_abort.signal, idempotency_key: idem_key })
 
       // 大文件/二进制附件留在宿主收集，只传引用回脚本
       bridged = offload_binary_and_large_attachments(raw_out, storage, ctx.scope, artifact_refs)
@@ -965,17 +966,17 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
       safe_out = secret_broker.redact_deep(rechecked_out.value)
       storage.finish_subtool_completed(ctx, task_id, safe_out)
       receipts.append({ subCallId: task_id, outerCallId: outer_call.call_id, toolPath: tool_path,
-                        idempotencyKey: idem_key, sideEffectLevel: tool.def.sideEffectLevel,
-                        status: "completed", intentEventSeq: intent_seq })
+                        idempotency_key: idem_key, side_effect_level: tool.def.side_effect_level,
+                        status: "completed", intent_event_seq: intent_seq })
       return ok(safe_out)
     catch err:
       mapped = classify_and_redact_error(err, secret_broker)
       // 副作用结果不确定时（如超时/断连），按 01 标为 unknown_outcome，绝不自动重跑！
-      final_status = (is_outcome_uncertain(err) and tool.def.sideEffectLevel != "read") ? "unknown_outcome" : "error"
+      final_status = (is_outcome_uncertain(err) and tool.def.side_effect_level != "read_only") ? "unknown_outcome" : "error"
       storage.finish_subtool_terminal(ctx, task_id, final_status, mapped)
       receipts.append({ subCallId: task_id, outerCallId: outer_call.call_id, toolPath: tool_path,
-                        idempotencyKey: idem_key, sideEffectLevel: tool.def.sideEffectLevel,
-                        status: final_status, intentEventSeq: intent_seq, errorCode: mapped.code })
+                        idempotency_key: idem_key, side_effect_level: tool.def.side_effect_level,
+                        status: final_status, intent_event_seq: intent_seq, errorCode: mapped.code })
       return reject_with(mapped.code, mapped.message)
     finally:
       in_flight.delete(task_id)
@@ -1017,7 +1018,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
     unhandledRejections: unhandled_rejections,
     abortedQueuedCount: aborted_queued_count,
     abortedInFlightCount: aborted_in_flight_count,
-    artifactRefs: artifact_refs
+    artifact_refs: artifact_refs
   }
 
   // 以首次触发的 abort_kind 为准：取消/关机/超时/超限优先于后续并发到达的待审批项
@@ -1030,7 +1031,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
   if abort_kind != null:
     // 若存在因并发竞态产生的待审批请求，一律作废，不进入暂停审批
     if len(pending_approvals) > 0:
-      approval_store.invalidate_pending(ctx.sessionId, pending_approvals.map(p => p.approvalId))
+      approval_store.invalidate_pending(ctx.sessionId, pending_approvals.map(p => p.approval_id))
     return finalize_result({
       status: "aborted", abortKind: abort_kind,
       error: { code: current_abort_error_code(), message: "script aborted due to " + abort_kind, retryable: false },
@@ -1095,7 +1096,7 @@ return {
 
 **审批恢复协议（不重放已完成副作用，不丢失并发待批项）**：
 1. 宿主收到 `paused_for_approval` 后，把 `completedReceipts` 和全部 `pendingApprovals` 持久化并暂停外层会话。
-2. 用户逐项审批后，宿主**仅对已获批准的待批子调用**校验 `payloadHash` 与 `policyVersion`，以原有 `idempotencyKey` 各执行一次（拒绝的返回拒绝结果）。
+2. 用户逐项审批后，宿主**仅对已获批准的待批子调用**校验 `payload_hash` 与 `policy_version`，以原有 `idempotency_key` 各执行一次（拒绝的返回拒绝结果）。
 3. 宿主把「`completedReceipts`（已完成副作用摘要）+ 待批调用的结果」一起返回给模型，由模型决定仅编写剩余续接步骤，**绝不从头重跑整个旧脚本**。
 
 ---
@@ -1120,7 +1121,7 @@ return {
 // ❌ 反例：无超时联动、无命名隔离、直接放行动态工具
 const tools = await mcpClient.listTools();
 for (const t of tools) {
-  registry.register({ ...t, riskLevel: "read" }, t.call); // 撞名 + 越权 + 破坏缓存
+  registry.register({ ...t, risk_level: "read_only" }, t.call); // 撞名 + 越权 + 破坏缓存
 }
 
 // ✅ 正例：超时联动 + 64 字符防碰撞命名 + 延迟索引 + 默认安全权限
@@ -1173,7 +1174,7 @@ searchIndex.upsert({
   - *断言*：模型往返次数 = **1**；观测到的峰值并发 `maxConcurrentObserved` ≤ **8** 且 > 1；返回上下文体积远小于原始 50 条记录 JSON（无大段原始字段漏入）；`completedReceipts` 记录完整。
 - [ ] **Code Mode 子工具权限穿透拦截与不重放（Mock-Model，拆分为独立脚本/阶段）**：
   - *用例 A（拒绝 / 漂移 / 隔离）*：分别提交 3 个独立脚本，依次调用 `deny` 工具 B、`schemaHash` 已漂移工具 D、标为 `code_mode: false` 的混合模式服务工具 E。断言 B/D/E 实际执行次数均为 **0**（分别返回 `permission_denied` / 要求重审 / `unknown_tool`），且 `tools.search` 中查不到 E。
-  - *用例 B（审批暂停与不重放）*：提交独立脚本，顺序调用 `allow` 写入工具 A → `ask` 写入工具 C（无有效票据）。断言 C 触发 `status == "paused_for_approval"`、`abortKind == "paused_for_approval"`，返回 `pendingApprovals`（含 C 的 `payloadHash`）与 `completedReceipts`（含 A）；模拟用户批准 C 后恢复，A 的总执行次数仍为 **1**（绝不自动重放），C 执行次数 = **1**。
+  - *用例 B（审批暂停与不重放）*：提交独立脚本，顺序调用 `allow` 写入工具 A → `ask` 写入工具 C（无有效票据）。断言 C 触发 `status == "paused_for_approval"`、`abortKind == "paused_for_approval"`，返回 `pendingApprovals`（含 C 的 `payload_hash`）与 `completedReceipts`（含 A）；模拟用户批准 C 后恢复，A 的总执行次数仍为 **1**（绝不自动重放），C 执行次数 = **1**。
   - *用例 C（并发多审批不丢失 + 改参完整复审）*：① 并发发起 2 个均需审批的 `ask` 调用，断言两者都保存在 `pendingApprovals` 中且未执行；② 在 `before_tool` 把只读参数改成需审批的高风险参数，断言内核重新走纯数据、Schema 和权限校验并进入 `paused_for_approval`（不直接抛错绕过审批）。
 - [ ] **Code Mode 超限/超时熔断、死循环打断、排队清理与用户取消（Mock-Model）**：
   - *输入*：分别构造 ① 申请高于 `hostMaxBudget` 的预算并循环发起超 `maxToolCalls` 的脚本、② 返回值或回执总字节超 `maxOutputBytes` 的脚本、③ 同步死循环脚本（如 `while (true) {}`）、④ 发起 16 个慢调用（8 个运行中 + 8 个排队中）并触发 `timeoutMs`、⑤ 运行途中触发宿主 `ctx.signal` 的 `user_cancel`、⑥ 留有未捕获异步拒绝的脚本。
@@ -1184,7 +1185,7 @@ searchIndex.upsert({
   - *断言*：所有逃逸脚本均被拒绝且实际 FS/网络/原生进程调用次数 = **0**；`hostIsolationVerified = false` 时 `execute` 被拒绝并无缝回退至 `search_tools` 懒加载原生调用。
 - [ ] **Code Mode 轮询目录、纯数据边界、先脱敏再截断与弱模型降级（Mock-Model）**：
   - *输入*：服务 A 含 60 个工具、服务 B/C 各含 3 个工具，目录预算仅够放 12 条；`tools.search` 命中超大 Schema；工具返回循环引用/二进制 Buffer；报错消息在 512 字节截断处恰好跨过一段假密钥；模型档位 `supportsCodeMode = false` 或会话中途降级。
-  - *断言*：整个目录对象序列化字节数 ≤ `catalogBudgetBytes`，A/B/C 均公平分得配额（B/C 全量可见）且 `hasMore == true`；`tools.search` 单页字节数 ≤ `maxSearchPageBytes` 且含不可信数据提示；宿主返回非纯 JSON 被报为 **`tool_failed`**（不是 `invalid_args`），大附件仅返回 `artifactRefs`；截断后的报错文本中假密钥原串与前缀片段出现次数均为 **0**；降级后请求头 `tools[]` 字节完全不变。
+  - *断言*：整个目录对象序列化字节数 ≤ `catalogBudgetBytes`，A/B/C 均公平分得配额（B/C 全量可见）且 `hasMore == true`；`tools.search` 单页字节数 ≤ `maxSearchPageBytes` 且含不可信数据提示；宿主返回非纯 JSON 被报为 **`tool_failed`**（不是 `invalid_args`），大附件仅返回 `artifact_refs`；截断后的报错文本中假密钥原串与前缀片段出现次数均为 **0**；降级后请求头 `tools[]` 字节完全不变。
 
 ---
 

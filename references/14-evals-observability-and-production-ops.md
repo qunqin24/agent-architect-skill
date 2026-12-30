@@ -194,7 +194,7 @@ Trace (trace_id = run_id, 关联 session_id 与 tenant_id)
 
 **结构化日志与脱敏原则**：
 
-- 每条日志必带字段：`timestamp`、`level`、`trace_id`、`session_id`、`turn_id`、`event_seq`、`component`、`event_type`、`latency_ms`、`error_kind`。
+- 每条日志必带字段：`timestamp`、`level`、`trace_id`、`session_id`、`turn_id`、`seq`（对齐 `event-log.schema.json`）、`component`、`event_type`、`latency_ms`、`error_kind`。
 - **绝对禁止**在 Span 属性或日志中记录明文凭据（Secret）、完整私有文件内容或未脱敏的用户身份信息。完整请求体仅允许写入**独立加密、设过期自动删除时间（TTL）、受基于角色的访问控制（RBAC）管控**的回放存储库，供离线排障使用。
 - 使用异步批处理导出（`BatchSpanProcessor`），导出队列满时宁可丢弃 Span 并自增 `telemetry_dropped_total` 指标，**也绝不反过来拖慢（反压阻塞）智能体主循环**。
 

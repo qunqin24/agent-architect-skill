@@ -92,6 +92,7 @@
 > **注**：A2A（Agent-to-Agent，指智能体之间的标准化任务派发与结果回传协议）。
 
 ```ts
+// 注：以下 3 个编排层结构不属于 5 份内核 Schema；落盘/传输时映射为 snake_case（与 run-config.schema.json 对齐的预算字段已直接使用 snake_case）
 export interface SubagentTaskContract {
   taskId: string;
   parentSessionId: string;
@@ -105,16 +106,16 @@ export interface SubagentTaskContract {
     readPaths: string[];
     writePaths: string[];             // explorer/reviewer 必须为空数组 []
     allowNetwork: boolean;            // 涉及私有数据时默认 false
-    maxRiskLevel: "read" | "write";   // 严禁子 Agent 越权获取 destructive/external
+    maxRiskLevel: "read_only" | "mutating"; // 对齐 tool-def.schema.json；严禁子 Agent 越权获取 destructive/external
   };
   acceptanceCriteria: string[];       // 可验证的完成条件
   returnSchema: Record<string, unknown>; // 期望返回的结构化 JSON Schema
   budget: {
-    maxTurns: number;                 // 默认 12–15
-    maxTotalTokens: number;           // 从父预算池中扣减预留
+    max_turns: number;                // 对齐 run-config.schema.json budgets.max_turns；默认 12–15
+    max_total_tokens: number;         // 对齐 run-config.schema.json budgets.max_total_tokens；从父预算池中扣减预留
     timeoutMs: number;
   };
-  depth: number;                      // root=0，每次派生 +1；> maxSubagentDepth 拒绝
+  depth: number;                      // root=0，每次派生 +1；> max_subagent_depth 拒绝
 }
 
 export interface SubagentResultEnvelope {
@@ -184,7 +185,7 @@ function allocateChildBudget(parent: BudgetLedger, requestedTokens: number): num
 
 // 2. 防循环互调与递归深度守卫（在 spawn_subagent 入口硬执行）
 function guardSpawn(parent: SessionCtx, req: SubagentTaskContract, config: OrchestrationConfig) {
-  if (req.depth > config.maxSubagentDepth) { // 默认 maxSubagentDepth = 1 或 2
+  if (req.depth > config.max_subagent_depth) { // 对齐 run-config.schema.json budgets.max_subagent_depth，默认 1 或 2
     throw new PolicyError("max_subagent_depth_exceeded");
   }
   if (req.role === "primary") {
@@ -268,7 +269,7 @@ function run_parallel_workers(manager, tasks[]):
 | **并发写入** | 3 个 Agent 共享同一目录同时编辑 `src/app.ts` 与 `package.json` | 默认单线程写；确需并行写入时先冻结契约 + 各开独立 Git Worktree + 单整合者逐个合并 |
 | **审查上下文** | 把执行者 40 轮思考和辩解全复制给同一个会话说“请自我审查” | 用全新独立上下文启动只读 Reviewer（[`../assets/reviewer-prompt.md`](../assets/reviewer-prompt.md)），仅给需求、diff 与测试证据 |
 | **结果回收** | 子 Agent 返回 20KB 搜索过程全文塞回父上下文，父循环用 `sleep` 轮询 | 异步返回 `{ sessionID, status: "running" }` + 禁轮询；结束通过 `inbox` 投递精简结构化摘要与 `artifact_ref` |
-| **权限与预算** | 子 Agent 继承最高权限、无深度限制、无预算预留，嵌套爆账单 | `depth <= maxSubagentDepth`、权限单调收窄、父会话硬预留 ≥`25%` 集成预算、同边防循环上限 |
+| **权限与预算** | 子 Agent 继承最高权限、无深度限制、无预算预留，嵌套爆账单 | `depth <= max_subagent_depth`、权限单调收窄、父会话硬预留 ≥`25%` 集成预算、同边防循环上限 |
 | **版本治理** | 用户中途改需求后，旧版本 Worker 迟到结果直接合并覆盖新代码 | 回收时强制核对 `contractVersion` 与 `attempt`，过期回复标 `stale_ignored` 仅入审计 |
 
 ```ts

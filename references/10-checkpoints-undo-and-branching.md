@@ -70,7 +70,7 @@
 用户点“撤销”的那一刻，系统**绝不能直接删库**：
 
 - **先暂存（`stage`）后确认**：先把当前工作区另存为 `original`（“后悔药”快照），再按目标快照还原文件并生成 diff 预览，**期间保留全部历史消息**。用户确认没问题后再 `commit`（发布 `revert.committed`、移动当前可见的分支游标、调用 `ToolState.rewind` 回退工具基线状态表）；如果后悔了，执行 `clear` 用 `original` 无损复原。
-- **树形只追加日志**：底层消息日志采用带 `id / parentId` 的只追加（append-only）JSONL 结构（每行一条独立 JSON 记录），通过切换游标（指向“当前看到哪条记录”的位置）实现零成本分支和回溯，任何编辑或回退操作都绝不物理覆盖原始记录。只做回合级差异追踪和对话截断是不够的，完整系统必须具备文件级回滚事务。
+- **树形只追加日志**：底层消息日志采用带 `id / parent_id` 的只追加（append-only）JSONL 结构（每行一条独立 JSON 记录，对齐 `session-message-part.schema.json` 的 `SessionMessage.parent_id`），通过切换游标（指向“当前看到哪条记录”的位置）实现零成本分支和回溯，任何编辑或回退操作都绝不物理覆盖原始记录。只做回合级差异追踪和对话截断是不够的，完整系统必须具备文件级回滚事务。
 - **外部副作用必须单独管账**：
   1. **文件回滚不等于外部世界回滚**：所有外部副作用调用必须记入独立的 `ExternalEffectLedger`（外部副作用台账）。回滚后显式注入 `<system-reminder>`，告诉模型哪些外部动作**已经发生且不可撤回**；如需补偿（如发撤回邮件、调退款接口），必须**单独向用户申请授权**。
   2. **级联失效传播**：回滚到 `seq=k` 后，所有依赖 `seq > k` 的产物索引、缓存摘要以及“测试已通过”的结论必须**全部标记为失效**（防止旧结论误导后续步骤）。
@@ -111,6 +111,7 @@ export interface FileChange {
   diffPatch?: string;              // 截断预览，防止超大二进制文件撑爆界面
 }
 
+// 注：SnapshotRecord 属快照子系统自有结构，落盘/传输时映射为 snake_case
 export interface SnapshotRecord {
   id: string;                      // "snap_<ulid>"（ULID：按时间排序的唯一编号）
   sessionId: string;
@@ -175,7 +176,7 @@ Turn 开始 (seq = N)
         │
         └── 收到本地工具调用 (call)
               ├── 1. join(pending_start)   // 确保本轮基线快照已落盘
-              ├── 2. 若 call.risk_level ∈ {"write", "destructive"} 且开启工具级精细回滚：
+              ├── 2. 若 call.risk_level ∈ {"mutating", "destructive"} 且开启工具级精细回滚：
               │        pre_tool_snap = snapshot.capture(trigger="pre_write_tool", callId=call.id)
               │        persist_event("snapshot_captured", pre_tool_snap)
               └── 3. 执行工具（见 04 模块权限与沙箱管道）
@@ -196,6 +197,7 @@ Turn 开始 (seq = N)
 `idempotencyKey`（幂等键）用来唯一标记一次外部动作，防止重试时重复执行；`synthetic` 表示由系统代为插入上下文的提醒消息。
 
 ```ts
+// 注：ExternalEffectRecord、StagedRevert 属回滚子系统自有结构，落盘/传输时映射为 snake_case
 export interface ExternalEffectRecord {
   id: string;
   sessionId: string;
@@ -354,6 +356,7 @@ export interface ForkResult {
 ### 3.5 时间旅行回放（Time-Travel Replay）与确定性复现
 
 ```ts
+// 注：ReplayCassette 属回放子系统自有结构，落盘/传输时映射为 snake_case
 export interface ReplayCassette {
   version: "1.0";
   sourceSessionId: string;

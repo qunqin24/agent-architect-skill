@@ -73,10 +73,10 @@ streaming ──► awaiting_approval（仅需审批时）──► running ─�
 
 ### 3.1 作用域隔离与核心实体
 
-> **契约对齐说明**：
-> - 下方伪代码中 `ToolPart.side_effect_level` 简写为 `read` / `write`，在正式 JSON Schema（`session-message-part.schema.json`、`event-log.schema.json`、`tool-def.schema.json`）中对应 `read_only` / `mutating`。
-> - 下方 `EventEnvelope.event_seq` 在 `event-log.schema.json` 中对应字段名为 `seq`，均表示同一会话内从 1 开始严格递增的事件序号。
-> - `session-message-part.schema.json` 中的 `MessagePart` 还包含 `SystemReminderPart`（`system_reminder`），用于向末尾追加系统提醒，不破坏前面的前缀缓存（KV-Cache，即复用已计算的前文结果）。
+> **唯一真相来源与契约对齐说明**：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 与 [`../assets/event-log.schema.json`](../assets/event-log.schema.json) 是本模块所有持久化与序列化数据结构的唯一真相来源（`additionalProperties: false`）。
+> - `ToolPart.side_effect_level` 严格使用 Schema 枚举值 **`read_only` / `mutating` / `external` / `destructive`**。
+> - `EventEnvelope` 的事件序号字段严格使用 Schema 中的 **`seq`**（从 1 开始严格递增），并包含必填字段 `turn_id`；`SessionRecord.last_event_seq` 记录当前已提交的最大事件 `seq`。
+> - `MessagePart` 联合类型包含 `SystemReminderPart`（`system_reminder`），用于向末尾追加系统提醒而不破坏前缀缓存（KV-Cache）。
 
 ```ts
 // 所有存储读写都必须显式携带 TenantScope，禁止使用全局隐式单例
@@ -112,7 +112,7 @@ export interface SessionRecord {
   } | null;
   doorbell: boolean;        // 持久布尔门铃：把短时间内的多次唤醒信号合并成一次
   last_seq: number;         // 当前已提交的最大消息 seq
-  last_event_seq: number;   // 当前已提交的最大事件 event_seq
+  last_event_seq: number;   // 当前已提交的最大事件 seq（对应 event-log.schema.json 的 seq）
   taint_flags: Array<"read_private" | "saw_untrusted">; // 污点标记：供安全层判断致命三要素
   usage_totals: TokenUsage & { cost_usd: number };
   created_at: number;
@@ -145,7 +145,17 @@ export interface SessionMessage {
   completed_at?: number;
 }
 
-export type MessagePart = TextPart | ReasoningPart | ToolPart | ArtifactRefPart | ToolDeltaPart;
+export type MessagePart = TextPart | ReasoningPart | ToolPart | ArtifactRefPart | SystemReminderPart | ToolDeltaPart;
+
+export interface SystemReminderPart {
+  type: "system_reminder";
+  ordinal: number;
+  source:
+    | "runtime_clock" | "mode_change" | "file_change" | "verification_feedback"
+    | "doom_loop_warning" | "constraints_locked" | "last_step_wrapup" | "background_result";
+  text: string;
+  metadata?: Record<string, unknown>;
+}
 
 export interface TextPart {
   type: "text";
@@ -187,7 +197,7 @@ export interface ToolPart {
   call_id: string;          // (session_id, call_id) 唯一
   name: string;
   idempotency_key: string;  // 幂等键：hash(session_id, call_id, canonical_args 规范化参数)
-  side_effect_level: "read" | "write" | "external" | "destructive";
+  side_effect_level: "read_only" | "mutating" | "external" | "destructive";
   provider_executed?: boolean; // 由远端模型服务托管直接执行的工具
   state: ToolState;
   created_at: number;
@@ -197,7 +207,7 @@ export interface ToolPart {
 
 export type ToolState =
   | { status: "streaming"; raw_input: string }
-  | { status: "awaiting_approval"; input: Record<string, unknown>; approval_id: string; reason: string; policy_version: string }
+  | { status: "awaiting_approval"; input: Record<string, unknown>; approval_id: string; reason: string; policy_version: number | string; payload_hash?: string }
   | { status: "running"; input: Record<string, unknown>; intent_event_seq: number; metadata?: Record<string, unknown>; durable_handle?: unknown }
   | { status: "completed"; input: Record<string, unknown>; content: string; artifact_ref?: string; metadata?: Record<string, unknown> }
   | { status: "error"; input: Record<string, unknown>; error: KernelError; content?: string; metadata?: Record<string, unknown> }
@@ -223,7 +233,7 @@ stateDiagram-v2
     awaiting_approval --> error: approval_denied / expired / user_cancel
     running --> completed: execution_ok (result persisted)
     running --> error: deterministic_failure / permission_error / user_cancel
-    running --> unknown_outcome: crash_recovery / transport_lost (side_effect!=read)
+    running --> unknown_outcome: crash_recovery / transport_lost (side_effect!=read_only)
     unknown_outcome --> completed: external_reconcile_confirmed_done
     unknown_outcome --> error: external_reconcile_confirmed_not_done
 ```
@@ -240,24 +250,36 @@ stateDiagram-v2
 
 ```ts
 export interface EventEnvelope<TPayload = Record<string, unknown>> {
-  event_id: string; event_seq: number; session_id: string; run_id: string;
-  scope: TenantScope; type: EventType;
+  event_id: string;         // 匹配 ^evt_[A-Za-z0-9_-]+$
+  seq: number;              // 同一会话内严格递增的事件序号（>= 1）
+  session_id: string;
+  turn_id: string;          // 关联 span 与工具调用的轮次 ID（必填）
+  run_id?: string;
+  scope?: TenantScope;
+  timestamp: number;        // epoch ms
   fencing_token: number;    // 写入时由 StorageAdapter 校验等于当前 active_claim.fencing_token
-  schema_version: 1; timestamp: number;
+  schema_version?: number;  // 默认 1
   causation_id?: string;    // 因果链 ID：记录由哪次调用或事件触发
+  type: EventType;
   payload: TPayload;
 }
 
 export type EventType =
-  | "session.created" | "session.claimed" | "session.released"
+  | "session.created" | "session.claimed" | "session.released" | "session.forked" | "session.reverted"
   | "input.accepted" | "input.steered" | "input.queued"
   | "model.request_started" | "model.stream_chunk" | "model.completed" | "model.failed"
   | "tool.input_started" | "tool.intent_recorded" | "tool.approval_requested"
   | "tool.approval_resolved" | "tool.started" | "tool.progress"
   | "tool.completed" | "tool.failed" | "tool.unknown_outcome" | "tool.late_receipt"
   | "compaction.started" | "compaction.completed" | "compaction.failed"
-  | "run.completed" | "run.paused" | "run.failed" | "run.cancelled"
-  | "artifact.stored" | "memory.write_attempted";
+  | "checkpoint.created" | "checkpoint.restored"
+  | "job.queued" | "job.started" | "job.completed" | "job.failed" | "job.cancelled" | "job.late_receipt_archived"
+  | "schedule.fired" | "schedule.skipped_overlap"
+  | "ask_user.requested" | "ask_user.resolved"
+  | "secret.requested" | "secret.provided"
+  | "memory.write_attempted" | "memory.invalidated"
+  | "artifact.stored" | "hook.before_stop" | "eval.trace_recorded"
+  | "run.completed" | "run.paused" | "run.failed" | "run.cancelled";
 ```
 
 ### 3.4 Intent-Before-Action 与崩溃恢复伪代码
@@ -284,9 +306,9 @@ function begin_tool_execution(ctx, tool_part, validated_input):
   // 关键：event_log 与 part 投影必须在同一事务提交！
   tx = storage.begin_transaction(ctx.scope)
   saved = tx.append_event_fenced(intent_event)
-  tx.upsert_tool_part(ctx.session_id, tool_part.call_id, { status: "running", input: validated_input, intent_event_seq: saved.event_seq })
+  tx.upsert_tool_part(ctx.session_id, tool_part.call_id, { status: "running", input: validated_input, intent_event_seq: saved.seq })
   tx.commit()   // 只有 commit 成功后，才允许真正触发外部副作用！
-  return saved.event_seq
+  return saved.seq
 
 // === 2. 进程重启/崩溃恢复扫描 ===
 function recover_session(scope, session_id, new_owner_id):
@@ -303,11 +325,11 @@ function recover_session(scope, session_id, new_owner_id):
       // 还没落盘 intent，外部工具一定没启动；安全标为可重发错误
       storage.transition_tool_part(scope, session_id, part.call_id, { status: "error", error: { code: "interrupted_before_start", message: "Interrupted before execution; safe to retry.", retryable: true } }, claim.fencing_token)
     if part.state.status == "running":
-      if part.side_effect_level == "read" and has_no_external_mutation(part):
-        storage.transition_tool_part(scope, session_id, part.call_id, { status: "error", error: { code: "interrupted_readonly", message: "Read-only tool interrupted; safe to retry.", retryable: true } }, claim.fencing_token)
+      if part.side_effect_level == "read_only" and has_no_external_mutation(part):
+        storage.transition_tool_part(scope, session_id, part.call_id, { status: "error", input: part.state.input, error: { code: "interrupted_readonly", message: "Read-only tool interrupted; safe to retry.", retryable: true } }, claim.fencing_token)
       else:
         // 有副作用且没有结果：严禁静默重跑！标为 unknown_outcome 并写事件
-        storage.transition_tool_part(scope, session_id, part.call_id, { status: "unknown_outcome", intent_event_seq: part.state.intent_event_seq, reason: "process_crash", reconciliation_hint: "Verify external state using idempotency_key=" + part.idempotency_key + " before retrying." }, claim.fencing_token)
+        storage.transition_tool_part(scope, session_id, part.call_id, { status: "unknown_outcome", input: part.state.input, intent_event_seq: part.state.intent_event_seq, reason: "process_crash", reconciliation_hint: "Verify external state using idempotency_key=" + part.idempotency_key + " before retrying." }, claim.fencing_token)
         storage.append_event_fenced(EventEnvelope(type="tool.unknown_outcome", payload={ call_id: part.call_id }))
 
   // 若存在 unknown_outcome，暂停自动续跑并明确报告，等待对账或人工确认
@@ -337,7 +359,7 @@ export interface StorageAdapter {
   // 查询（全部强制携带 TenantScope，内部 SQL/路径必须拼入租户过滤条件）
   get_session(scope: TenantScope, session_id: string): Promise<SessionRecord | null>;
   list_messages(scope: TenantScope, session_id: string, opts?: { after_seq?: number; through_seq?: number; limit?: number }): Promise<SessionMessage[]>;
-  list_events(scope: TenantScope, session_id: string, opts: { after_event_seq: number; limit: number }): Promise<EventEnvelope[]>;
+  list_events(scope: TenantScope, session_id: string, opts: { after_seq: number; limit: number }): Promise<EventEnvelope[]>;
   list_unresolved_tools(scope: TenantScope, session_id: string): Promise<ToolPart[]>;
 
   // 大对象产物（与会话记录生命周期解耦）
@@ -348,7 +370,7 @@ export interface StorageAdapter {
 
 | 后端选型 | 适用场景 | 必须实现的关键机制 | 常见坑与规避 |
 | --- | --- | --- | --- |
-| **SQLite**（WAL 预写日志模式） | 本地命令行、桌面端、单机嵌入式服务 | `PRAGMA journal_mode=WAL; busy_timeout=5000;`（开预写日志，等锁最多 5 秒）；`(session_id, seq)` 与 `(session_id, event_seq)` 唯一索引；分域拆成 6+ 个独立迁移器并开启 `ignore_missing: true` | 忘记开启 `foreign_keys`，或把 SQLite 放到网络文件系统上；高频 token 逐字落盘导致锁竞争（靠 100ms 批量 flush 解决） |
+| **SQLite**（WAL 预写日志模式） | 本地命令行、桌面端、单机嵌入式服务 | `PRAGMA journal_mode=WAL; busy_timeout=5000;`（开预写日志，等锁最多 5 秒）；消息表 `(session_id, seq)` 与事件表 `(session_id, seq)` 唯一索引；分域拆成 6+ 个独立迁移器并开启 `ignore_missing: true` | 忘记开启 `foreign_keys`，或把 SQLite 放到网络文件系统上；高频 token 逐字落盘导致锁竞争（靠 100ms 批量 flush 解决） |
 | **PostgreSQL** | 生产多租户 SaaS、多副本无状态 API | 行级安全（RLS，数据库自动附加租户条件）或强制 `WHERE tenant_id=$1 AND user_id=$2 AND workspace_id=$3`；`fencing_token` 条件 `UPDATE`；事件表按时间/租户分区 | **严禁**用 `SELECT ... FOR UPDATE` 跨大模型网络请求持有长事务；应改用 `active_claim` 租约 |
 | **JSONL**（单文件/目录） | 极简脚本、离线回放、Git 友好本地日志 | 每行一条 JSON 加末尾换行；调用 `fsync`（强制刷盘）后返回；配套独立写入锁文件；可选 `id/parent_id` 树形引用 | 半行写入损坏（恢复时从尾部扫描校验 JSON，坏行移到 `.corrupt` 保留）；多进程并发追加导致行内容交错 |
 
@@ -392,7 +414,13 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
       type: "tool.intent_recorded",
       session_id: sessionId,
       scope,
-      payload: { call_id: part.call_id, name: part.name, idempotency_key: part.idempotency_key, side_effect_level: part.side_effect_level }
+      payload: {
+        call_id: part.call_id,
+        name: part.name,
+        idempotency_key: part.idempotency_key,
+        side_effect_level: part.side_effect_level,
+        canonical_args_hash: sha256(canonical_json(part.state.input)),
+      }
     });
     await tx.upsert_tool_part(sessionId, part.call_id, { status: "running", input: part.state.input, intent_event_seq: seq });
     return seq;
@@ -405,9 +433,9 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
       await tx.upsert_tool_part(sessionId, part.call_id, { status: "completed", input: part.state.input, content: res.content, artifact_ref: res.artifact_ref });
     });
   } catch (err) {
-    const terminal = is_outcome_uncertain(err) && part.side_effect_level !== "read"
-      ? { status: "unknown_outcome" as const, intent_event_seq: intentSeq, reason: "transport_lost" as const, reconciliation_hint: `Check ${part.idempotency_key}` }
-      : { status: "error" as const, error: classify_tool_error(err) };
+    const terminal = is_outcome_uncertain(err) && part.side_effect_level !== "read_only"
+      ? { status: "unknown_outcome" as const, input: part.state.input, intent_event_seq: intentSeq, reason: "transport_lost" as const, reconciliation_hint: `Check ${part.idempotency_key}` }
+      : { status: "error" as const, input: part.state.input, error: classify_tool_error(err) };
     await storage.commit_tool_terminal(scope, claim.fencing_token, sessionId, part.call_id, terminal);
   }
 }
@@ -433,8 +461,8 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
 - [ ] **Schema 对齐断言**：构造包含全部 `Part` 类型与全部 6 种 `ToolState` 的样本，通过 `../assets/session-message-part.schema.json` 与 `../assets/event-log.schema.json` 校验，退出码为 0。
 - [ ] **写前意图断言**：在工具执行函数内检查存储中已存在该 `call_id` 对应的 `tool.intent_recorded` 事件，且 `state.status == "running"`；否则测试失败。
 - [ ] **崩溃恢复与防重放断言**：在“已落盘 `intent`、尚未写结果”处模拟强杀或抛异常，然后执行 `recover_session`：
-  - `side_effect_level != "read"` → 状态精确变成 `unknown_outcome`，工具函数总调用次数仍为 **1**（绝不自动重跑）。
-  - `side_effect_level == "read"` → 安全转为 `error(interrupted_readonly)`。
+  - `side_effect_level != "read_only"` → 状态精确变成 `unknown_outcome`，工具函数总调用次数仍为 **1**（绝不自动重跑）。
+  - `side_effect_level == "read_only"` → 安全转为 `error(interrupted_readonly)`。
   - `state == "awaiting_approval"` → 保持挂起，绝不自动放行。
   - `state == "streaming"`（未写 intent）→ 安全转为 `error(interrupted_before_start)`。
 - [ ] **租约令牌防脑裂断言**：拥有者 A 持有 `fencing_token=1`，租约过期后拥有者 B 获得 `fencing_token=2`；A 再尝试提交任何事件或状态更新 → **必须被拒绝**，且数据库内容不被修改。
@@ -461,7 +489,7 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
 
 本模块稳定后，后续模块与上层业务只需通过以下接口接入，**严禁绕过 `StorageAdapter` 直接读写底层表或文件**：
 
-1. **事件订阅与断线续传**（供 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)）：调用 `list_events(scope, session_id, { after_event_seq })`，让客户端断线后从最后一个连续确认的序号无缝续传。
+1. **事件订阅与断线续传**（供 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)）：调用 `list_events(scope, session_id, { after_seq })`，让客户端断线后从最后一个连续确认的序号无缝续传。
 2. **分支与两阶段回退**（供 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）：基于 `Message.parent_id`、`SessionRecord.fork_from` 与只追加事件做无损分支；文件快照与事务回退（独立 Git 仓或私有 Git 引用事务）挂在 `SnapshotStore`（专门存文件快照的扩展接口）上，不污染会话表。
 3. **跨会话长期记忆分离**（供 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）：长期记忆必须使用独立的 `MemoryStore`（按 `(tenant_id, user_id, scope)` 隔离），严禁把会话事件日志直接当成长期记忆灌给模型。
 4. **后台任务句柄挂载**（供 [12 后台任务](./12-background-tasks-routines-and-triggers.md)）：异步命令或子 Agent 启动后，把持久句柄写入 `ToolState.running.durable_handle`，并通过 `enqueue_inbox` + `doorbell` 原子投递完成通知。

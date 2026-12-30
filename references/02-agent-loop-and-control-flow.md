@@ -107,7 +107,7 @@ while (模型返回了工具调用) {
 
 - **最后一轮软着陆（Last-step wrap-up）**：当轮次到达上限（`lastStep: true`）时，不要直接抛异常让用户面对一片空白。
   - 正确做法是**保持原有工具列表定义不变**，保住 KV-Cache 前缀缓存（开头字节不变就能复用计算结果，细节见 [03 上下文与压缩](./03-context-and-compaction.md)）。
-  - 同时在提示词和执行层禁用除 `endsTurn`（收尾专用工具）外的所有工具，并注入收尾提示：“这是最后一步，工具不会再运行，请总结已完成、未完成和下一步”。
+  - 同时在提示词和执行层禁用除 `ends_turn`（收尾专用工具，对应 `tool-def.schema.json`）外的所有工具，并注入收尾提示：“这是最后一步，工具不会再运行，请总结已完成、未完成和下一步”。
 - **按单次参数动态分组并发**：不要仅凭工具名就静态决定能不能并发执行。若批内任一工具被标记为顺序执行则整批串行；更精细的做法是**按每次调用的具体参数**判断并发安全性，把一批工具调用切分成相邻的“安全并行组”与“不安全串行组”。
 - **推测执行边界**：实验性的推测执行（提前预跑可能用到的操作）只有在宿主显式允许、状态完全隔离且禁止高风险副作用时才允许开启。
 
@@ -119,26 +119,44 @@ while (模型返回了工具调用) {
 
 ```ts
 export interface RunConfig {
-  max_turns: number;                  // 默认 25（最小可用版本 MVP 可设为 20）
-  max_total_tokens: number;           // 硬性累计 token 预算（input+output+reasoning）
-  max_cost_usd?: number;              // 可选的硬性费用上限（美元）
-  timeout_ms: number;                 // 整次运行总超时
-  max_verify_retries: number;         // before_stop 验收重试上限，默认 3（独立于 max_turns 计数）
+  mode: "normal" | "plan_readonly";   // 正常模式 / 只读规划模式
+  unattended?: boolean;               // true 时 ask 自动失败关闭转为 deny
+  budgets: {
+    max_turns: number;                // 默认 25（最小可用版本 MVP 可设为 20）
+    max_total_tokens: number;         // 硬性累计 token 预算（input+output+reasoning）
+    max_cost_usd?: number | null;     // 可选的硬性费用上限（美元）
+    timeout_ms: number;               // 整次运行总超时
+    max_verify_retries: number;       // before_stop 验收重试上限，默认 3（独立于 max_turns 计数）
+    max_tokens_recovery_limit?: number; // 默认 3：无工具调用的 length 截断恢复催促上限
+  };
+  compaction: {
+    context_window_tokens: number;    // 默认 128000
+    reserve_share: number;            // 默认 0.15
+    reserve_min_tokens: number;       // 默认 16000
+    keep_recent_tokens: number;       // 默认 20000
+    summary_output_tokens: number;    // 默认 8192
+  };
   loop_detection: {
     soft_threshold: number;           // 默认 3：注入提醒
     hard_threshold: number;           // 默认 5：强制中止
+    max_consecutive_tool_errors: number; // 默认 5：工具错误连败熔断
+    enable_last_step_wrapup?: boolean;
   };
-  max_consecutive_tool_errors: number;// 默认 5：工具错误连败熔断
-  cooperative_stop_ms: number;        // 默认 5_000：协作式取消宽限期
-  stream_delta_batch_ms: number;      // 默认 100：流式增量合批落盘周期（避免逐字写库）
-  max_tokens_recovery_limit: number;  // 默认 3：无工具调用的 length 截断恢复催促上限
-  mode: "normal" | "plan_readonly";   // 正常模式 / 只读规划模式
+  kv_cache: {
+    freeze_prefix: boolean;           // 默认 true
+    canonical_tool_sorting: boolean;  // 默认 true
+  };
+  streaming?: {
+    delta_batch_ms?: number;          // 默认 100：流式增量合批落盘周期（避免逐字写库）
+    cooperative_stop_ms?: number;     // 默认 5_000：协作式取消宽限期
+  };
   retry_policy: {
     max_retries: number;              // 默认 3
     base_delay_ms: number;            // 默认 1000
     max_delay_ms: number;             // 默认 15000
     retry_after_cap_ms: number;       // 默认 60000
     timeout_max_retries: number;      // 默认 2（可配置 2–3）
+    retry_tls_errors?: false;
   };
 }
 
@@ -292,7 +310,7 @@ function run_session(scope, session_id, config, initial_input?):
         if budget_err != null:
           return finalize(scope, claim, "budget_exceeded", budget_err)
 
-        is_last_step = (turns >= config.max_turns)
+        is_last_step = (turns >= config.budgets.max_turns)
         if is_last_step and not last_step_attempted:
           last_step_attempted = true
           // 最后一轮软着陆：保留原 tools 数组（保住 KV-Cache），但在提示与执行层禁用工具！
@@ -311,7 +329,7 @@ function run_session(scope, session_id, config, initial_input?):
         steer_abort = new AbortController()
         call_signal = AbortSignal.any([run_abort.signal, steer_abort.signal])
         resp = call_model_with_retry(model_adapter, prepared_req, call_signal, config.retry_policy,
-          on_stream_event = (ev) => stream_assembler.handle(ev, batch_ms=config.stream_delta_batch_ms))
+          on_stream_event = (ev) => stream_assembler.handle(ev, batch_ms=config.streaming.delta_batch_ms))
 
         // 若因 steer 打断，直接丢弃半截请求，回到内层顶部吸收最新消息
         if steer_abort.signal.aborted and not run_abort.signal.aborted:
@@ -338,7 +356,7 @@ function run_session(scope, session_id, config, initial_input?):
             continue
           // 无工具调用时的 length 恢复催促
           max_tokens_recoveries += 1
-          if max_tokens_recoveries <= config.max_tokens_recovery_limit:
+          if max_tokens_recoveries <= config.budgets.max_tokens_recovery_limit:
             context.append_system_reminder("Response reached max output tokens. Continue concisely from where you stopped.")
             continue
           return finalize(scope, claim, "failed", "max_tokens_exhausted")
@@ -353,7 +371,7 @@ function run_session(scope, session_id, config, initial_input?):
           if verify.passed:
             break  // 跳出内层，检查外层 follow_up 队列
           verify_retries += 1
-          if verify_retries > config.max_verify_retries:
+          if verify_retries > config.budgets.max_verify_retries:
             return finalize(scope, claim, "failed", "verification_failed: " + verify.feedback)
           context.append_system_reminder("验收未通过，请修正：" + verify.feedback)
           continue
@@ -389,7 +407,7 @@ function run_session(scope, session_id, config, initial_input?):
               storage.append_event_fenced(claim.fencing_token, { type: "tool.late_receipt", payload: r })
             context.append_tool_result(r)
             consecutive_tool_errors = r.is_error ? consecutive_tool_errors + 1 : 0
-          if consecutive_tool_errors >= config.max_consecutive_tool_errors:
+          if consecutive_tool_errors >= config.loop_detection.max_consecutive_tool_errors:
             return finalize(scope, claim, "loop_detected", "Consecutive tool errors reached limit")
 
         // 轮内边界：检查高优先级 steer 插话
@@ -411,7 +429,7 @@ function finalize_abort(scope, claim, reason):
   if reason.kind == "user_cancel":
     // 1. 发送协作取消信号，给运行中的工具 5s 自行收尾
     active_tools.signal_cooperative_cancel()
-    wait_up_to(config.cooperative_stop_ms, active_tools.all_done)
+    wait_up_to(config.streaming.cooperative_stop_ms, active_tools.all_done)
     // 2. 超时仍未退出 → 强制中断
     active_tools.force_interrupt_remaining()
     // 3. 所有未完成工具统一写入 error(aborted)，释放认领
@@ -485,7 +503,7 @@ async function badLoop() {
 // ✅ 3. LoopDetectionTracker 软 3 次告警、硬 5 次升级中止
 // ✅ 4. 最后一轮禁用工具产出可读总结，而非硬报错
 const prepared = await prepareModelRequest(context, isLastStep);
-const resp = await issueWithRetry(prepared, callSignal, retryPolicy);
+const resp = await issueWithRetry(prepared, callSignal, config.retry_policy);
 if (resp.finish_reason === "length" && resp.tool_calls.length > 0) {
   rejectEntireBatch(resp.tool_calls, "length_truncated");
   continue;
