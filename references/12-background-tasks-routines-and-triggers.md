@@ -9,9 +9,21 @@
 > - **熔断器**：像家里的漏电保护开关，连续失败达到阈值时自动“断电”拒绝新请求，等冷却期过后再试探恢复。
 > - **无人值守默认闭锁（`fail-closed`）**：后台没人盯着点“同意”时，凡是需要人工询问且没被明确放行的操作，一律自动拒绝。
 >
-> **前置依赖**：[01 数据模型与存储](./01-data-model-and-storage.md)、[02 主循环与控制流](./02-agent-loop-and-control-flow.md)、[04 工具与权限](./04-tools-permissions-and-security.md)。  
+> **前置依赖**：01 数据模型与存储（按 SKILL.md §3 按需加载）、02 主循环与控制流（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)、[`../assets/permission-rule.schema.json`](../assets/permission-rule.schema.json)。  
-> **关联模块**：[08 多 Agent 编排](./08-multi-agent-orchestration.md)、[10 检查点与分叉](./10-checkpoints-undo-and-branching.md)、[13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)。
+> **关联模块**：08 多 Agent 编排（按 SKILL.md §3 按需加载）、10 检查点与分叉（按 SKILL.md §3 按需加载）、13 渠道与人机协作（按 SKILL.md §3 按需加载）、14 评测与运维（按 SKILL.md §3 按需加载）。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -116,7 +128,7 @@ export interface WakeNotification {
 **核心契约（防轮询与不丢通知）**：
 
 1. **`spawn_background(spec) -> JobHandle`**：写入数据库（状态 `queued`）并异步投递给 Worker 池后**立即返回**，回执附带固定提示：`"Task started in background (jobId=...). Do NOT sleep or poll in a loop; you will receive a wake_notification automatically when it completes."`。
-2. **可选低频进度查询 `get_job_status(jobId)`**：只供用户主动询问进度时单次调用。如果模型在同一轮内连续轮询同一个 `jobId` 达到 **2 次及以上**，由 [02 主循环](./02-agent-loop-and-control-flow.md) 的死循环检测（Doom-Loop）护栏提醒它停止等待。
+2. **可选低频进度查询 `get_job_status(jobId)`**：只供用户主动询问进度时单次调用。如果模型在同一轮内连续轮询同一个 `jobId` 达到 **2 次及以上**，由 02 主循环（按 SKILL.md §3 按需加载） 的死循环检测（Doom-Loop）护栏提醒它停止等待。
 3. **两步收尾：先送达，再清理（Two-Step Finalize）**：
 
 ```python
@@ -327,7 +339,7 @@ export interface RateGuardConfig {
 
 **静默时段分流逻辑**：
 
-- 推荐默认使用 `run_silently_digest`：夜间照常执行巡检、备份、总结、测试，并把完整报告写入 `digest_queue`（汇总队列）；不属于 `allow_urgent_severities` 的通知全部静默挂起，等次日 `end_local_time` 合并为一条晨间摘要统一推送（对接 [13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)）。
+- 推荐默认使用 `run_silently_digest`：夜间照常执行巡检、备份、总结、测试，并把完整报告写入 `digest_queue`（汇总队列）；不属于 `allow_urgent_severities` 的通知全部静默挂起，等次日 `end_local_time` 合并为一条晨间摘要统一推送（对接 13 渠道与人机协作（按 SKILL.md §3 按需加载））。
 
 **熔断器（Circuit Breaker，像家里的漏电保护开关，连续出错时自动断电保护）三态流转**：
 
@@ -351,7 +363,7 @@ half_open（半开试探：仅放行 halfOpenMaxProbes = 1 次）
 
 举个日常例子：发布前的主任务同时派出了“跑单元测试”“做安全扫描”“打包前端”3 个子任务，其中“跑单元测试”又拆出 2 个分片。采用 **`fail_fast`（快速失败）**策略时，一旦安全扫描发现致命漏洞失败，主任务立刻从最底层的孙任务开始逐层向上中止（**自底向上中止**），不用白等打包前端跑完；而做调研对比时则用 **`all_settled`（全员落定）**，等 3 个子任务不管成败全部收尾后再统一汇总。
 
-**核心契约（成本归集联动 [08 §3.9](./08-multi-agent-orchestration.md#39-子代理用量归集到父会话适用等级standard--production) 与 [14 评测与运维](./14-evals-observability-and-production-ops.md)）**：
+**核心契约（成本归集联动 08 §3.9（按 SKILL.md §3 按需加载） 与 14 评测与运维（按 SKILL.md §3 按需加载））**：
 
 1. **任务所有权树（Ownership Tree）**：每个任务节点记录 `task_id`、`parent_task_id`、`root_task_id` 与 `children[]`；所有节点状态持久化，重启后可重建完整树形结构，杜绝孤儿后台任务。
 2. **三种等待策略（Wait Policies）**：
@@ -442,7 +454,7 @@ schedule_every(minutes=5, fn=lambda: agent.run("巡检线上日志并通知用�
 
 1. **定义持久化表结构（Schema）**：新增 `background_jobs`、`cron_schedules`、`trigger_configs`、`dedupe_keys`、`workflow_instances`、`workflow_steps`、`digest_queue`、`circuit_breakers` 表，均带上 `fencing_token` 与 `lease_expires_at` 列。
 2. **实现 `BackgroundJobManager`**：支持 `spawn_background`、前台超时自动转后台、磁盘日志落盘（上限 `10 MiB` / 保留 24h）、先写入 `SessionInbox` 再驱逐内存记录的 `finalize_job`，以及基于 `descendants` 的子树级联取消。
-3. **接入无人值守权限模式**：在 [04 工具与权限](./04-tools-permissions-and-security.md) 中确保 `unattended = true` 时，未命中显式 `allow` 的 `ask` 自动转 `deny`，且无法覆盖任何 `deny`。
+3. **接入无人值守权限模式**：在 04 工具与权限（按 SKILL.md §3 按需加载） 中确保 `unattended = true` 时，未命中显式 `allow` 的 `ask` 自动转 `deny`，且无法覆盖任何 `deny`。
 4. **实现 `CronScheduler`**：集成 IANA 时区解析（含夏令时边界处理）、`(scheduleId, scheduledAtUtc)` 防重入锁、`overlapPolicy` 与 `misfirePolicy`，以及 `dryRunVerified` 上线闸门。
 5. **实现 `TriggerGateway`**：按第 3.3 节实现 Webhook 的 HMAC 验真、防重放、幂等去重与 `202` 异步入队；实现带防抖和自触发回环防护的 `file_watch`；统一打上 `saw_untrusted` 污点标记。
 6. **实现 `DurableWorkflowEngine`**：按第 3.4 节实现步骤检查点、心跳续约、CAS 租约接管（`fencingToken++`）、崩溃恢复与 `unknown_outcome` 对账保护。
@@ -482,5 +494,5 @@ schedule_every(minutes=5, fn=lambda: agent.run("巡检线上日志并通知用�
 - **`JobExecutorRegistry.register(kind, executor)`**：接入容器编排任务、云端沙箱、外部持续集成/持续交付（CI/CD）流水线或 MCP（模型上下文协议）长任务执行器，统一沿用 `fencingToken`、落盘日志与 `finalize_job` 契约。
 - **`TriggerAdapterRegistry.register(source, adapter)`**：插拔式新增代码托管平台发布事件、即时通讯平台事件、分布式或托管消息队列、IMAP 邮件监控，或数据库变更数据捕获（CDC，监听数据库增删改日志的机制）触发器，复用统一的签名、去重、污点标记与熔断网关。
 - **`RoutineValidatorHook`**：落实“先验证再定时”原则，业务层注册已知样例断言，只有 `dryRunVerified == true` 才允许激活生产 Cron。
-- **`DigestFormatter & NotificationSink`**：将静默时段积压的 `digest_queue` 格式化为晨间汇总消息，对接 [13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md) 投递至邮件、即时通讯或桌面通知。
-- **`BudgetAndAlertObserver`**：将熔断器状态变更、漏跑告警与日预算逼近阈值事件推送给 [14 评测与运维](./14-evals-observability-and-production-ops.md) 的监控面板。
+- **`DigestFormatter & NotificationSink`**：将静默时段积压的 `digest_queue` 格式化为晨间汇总消息，对接 13 渠道与人机协作（按 SKILL.md §3 按需加载） 投递至邮件、即时通讯或桌面通知。
+- **`BudgetAndAlertObserver`**：将熔断器状态变更、漏跑告警与日预算逼近阈值事件推送给 14 评测与运维（按 SKILL.md §3 按需加载） 的监控面板。

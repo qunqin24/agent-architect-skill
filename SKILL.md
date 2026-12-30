@@ -1,256 +1,125 @@
 ---
 name: agent-architect
-description: 语言无关、模型无关（兼容旗舰推理模型与轻量小模型）、覆盖全形态 AI Agent 产品的生产级底座构建蓝图。在从零构建、扩展、审计或调试任何 AI Agent 内核及上层能力（主循环、上下文压缩、工具权限、记忆/Skills、多 Agent、MCP、浏览器、后台任务、多渠道人机协作、评测运维）时触发。Language-agnostic, model-agnostic blueprint to build, extend, audit, or debug AI agent kernels and extensions.
+description: Builds, extends, audits, or debugs language-agnostic, model-agnostic AI Agent runtime kernels and extensions (main loop, KV-Cache compaction, tool permissions, memory/skills, multi-agent, MCP/Code Mode, plugins/hooks, checkpoints, browser/multimodal, background routines, multi-channel HITL, evals). Trigger on requests like「从零搭一个 AI Agent」「做编程助手/数字员工」「审计 Agent 权限和上下文压缩」「build an AI agent kernel」「design agent loop/compaction/permissions」. 不适用于：只写普通 Skill、单纯调 prompt、调用现成 SDK 搭简单对话包装、或与 Agent 运行时内核无关的常规业务开发 / Not for writing standalone skills, prompt tweaking, thin API chat wrappers, or non-agent app code.
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # 智能体架构师（Agent Architect）
 
-本规范（Skill）是一套面向所有编程语言、兼容旗舰推理模型与轻量小模型的通用 Agent 底座工程蓝图。目标很直接：帮你搭出**不丢状态、不越权、不失控、省成本**的智能体内核。
+语言无关、模型无关（兼容旗舰推理模型与轻量小模型）的 AI Agent 底座工程蓝图，目标是搭出**不丢状态、不越权、不失控、省成本**的智能体内核。
 
-**路径说明**：下文所有相对路径均相对于本规范所在目录（即包含本 `SKILL.md` 的目录），而不是用户的项目目录。动作描述保持通用（读取文件、编辑文件、运行测试），不绑定特定运行环境或宿主工具（宿主机提供的读写/命令能力）。若当前环境缺少文件系统或子 Agent 能力，按对应模块的降级方案执行，并如实注明“未独立验证 / 仅同会话自查”。
+**路径约定**：下文相对路径均相对于本 `SKILL.md` 所在目录，而非用户项目目录。缺少文件系统或子 Agent 能力时按模块降级方案执行，并如实注明“未独立验证 / 仅同会话自查”。
 
-> **加载铁律**：开工时只读本文件。**每次施工只加载当前正在做的 1 个模块**及其直接对齐的资产文件，严禁一次预读全部 `references/` 撑爆上下文窗口。
+> **加载铁律**：开工时只读本文件。**每次施工只加载当前正在做的 1 个模块**及其直接对齐的资产文件，严禁一次预读全部 `references/`。
 
 ---
 
 ## 1. 模式路由（Mode Router）
 
-收到任务后，先判断它属于哪一种模式，再按对应流程推进。信息不全时，不要因为小细节停工；先记录默认假设（目标语言、是否支持原生工具调用 Tool Calling、上下文窗口、自主级别、风险边界），然后继续。
-
-```text
-收到请求
-  ├── 从零搭建 / 重做内核        ──► New Build（先选工程等级与产品形态 → 建进度账本 → 按等级串行施工）
-  ├── 在现有内核上加新能力       ──► Extend Existing（核对目标等级基线 → 只做选中的 08–14）
-  ├── 评审代码 / 设计稿是否违规  ──► Audit（只读对照 §4 十二条红线，未经授权禁止改代码）
-  └── 排查线上/测试故障          ──► Debug（查下表直达 1 个模块 → 输出固定 5 项）
-```
+先判定任务模式；信息不全时记录默认假设并继续（默认假设卡与 Debug 症状速查表见 [00 手册](./references/00-matrix-glossary-and-debug.md)）。
 
 | 模式 | 触发场景 | 首要动作 | 禁止事项 |
 | --- | --- | --- | --- |
-| **`New Build`**<br>从零构建 | 新建 Agent 底座、最小可行内核（MVP）或重做架构 | 1. 先选定工程等级（`Lite` / `Standard` / `Production`），再选产品形态（见 §2）<br>2. 在用户项目根目录创建 `.agent-kernel-progress.md`<br>3. 按所选等级的顺序逐模块施工与验收 | 跳步；一次读完多模块；没有模拟测试（Mock-Model）证据就宣称完成 |
-| **`Extend Existing`**<br>扩展现有底座 | 在已有内核上叠加多 Agent、MCP、回滚、浏览器、后台任务、多渠道或评测 | 1. 检查现有代码与进度账本，核对所依赖的内核基线是否满足（`Standard`/`Production` 核对 `01–07`；`Lite` 补齐扩展所需最小前置）<br>2. 从 §2 矩阵选中目标扩展模块（`08–14`）<br>3. 只实现选中模块并补齐对应回归测试 | 顺手重构无关内核；一次塞入未选中的全部扩展；擅自升级依赖锁文件 |
-| **`Audit`**<br>架构审计 | 评审现有 Agent 代码、设计稿或代码变更是否违反工程不变量 | 1. 按 §4 的 12 条不变量逐项核对真实代码与配置<br>2. 按需打开对应 `references/*.md` 确认边界细节<br>3. 输出「违反项 / 文件与行号 / 风险等级 / 最小修复建议」 | **未经明确授权严禁修改任何代码文件**；把推测当既定事实 |
-| **`Debug`**<br>故障排查 | 定位死循环、前缀缓存失效、工具截断、崩溃重复执行、轻量小模型跑偏 | 1. 按下表症状直达唯一的排查模块<br>2. 输出固定 5 项：症状 / 最早出错边界 / 证据 vs 假设 / 1 个判别性检查 / 最小修复与回归测试 | 盲目重写主循环；未复现就同时改多处代码；跳过回归测试 |
-
-举个例子，看看怎么快速选对模式并开工：
-
-- **场景 A**：“帮我用 Python 从零搭一个能调本地文件的个人编程助手。” → 走 `New Build`（个人本地编程助手 → **`Lite`**）：在 §2 选 `Lite` + `Coding Agent`，在项目根目录创建 `.agent-kernel-progress.md`，只做 [02](./references/02-agent-loop-and-control-flow.md) 核心 → [04](./references/04-tools-permissions-and-security.md) 核心 → [07](./references/07-acceptance-test-suite.md) 核心（内存/单文件状态）；后续要升级正式产品再补齐 `01/03/05/06`。
-- **场景 B**：“上线后进程重启了一次，用户被扣了两次款。” → 走 `Debug`：对照下表第一行，直接打开 [01](./references/01-data-model-and-storage.md) 查“先记意图再执行”与进程占锁编号（租约令牌）。
-- **场景 C**：“上线前帮我审查一下现有 Agent 代码有没有安全隐患。” → 走 `Audit`：全程只读，对照 §4 的 12 条红线逐项核查并给出文件行号，不改一行代码。
-
-### `Debug` 症状速查表
-
-> 术语速记：**KV-Cache**（推理前缀缓存，复用已计算的前文结果来降低延迟和费用）；**Fencing Token**（租约令牌，每次进程抢锁分配一个递增编号，防止旧进程复活后覆盖新数据）；**TOCTOU**（审批与执行之间的时间差漏洞，比如审批后参数被悄悄篡改）；**致命三要素**（私有敏感数据 + 不可信外部内容 + 对外发送能力同时出现在同一上下文中）；**Mock-Model**（用预设回复替代真实大模型的模拟测试）；**MCP**（外部工具与数据源接入协议）；**Hooks**（特定时机自动触发的扩展脚本）。
-
-| 故障症状 | 最早排查边界 | 直达模块 |
-| --- | --- | --- |
-| 崩溃/重启后重复扣款、重复发消息、半截 JSON 错位 | 工具部件（`ToolPart`）状态机 / 先记意图再执行 / 租约令牌防覆盖 | [01](./references/01-data-model-and-storage.md) |
-| 死循环、重试风暴、截断参数仍被执行、运行中纠正不生效 | 循环熔断上限 / 拦截未写完的输出（`finish_reason`）/ 运行中纠偏版本 | [02](./references/02-agent-loop-and-control-flow.md) |
-| 延迟与费用暴涨、KV-Cache 命中率骤降、压缩丢关键约束、摘要混入臆断 | 冻结开头提示词 / 世界状态分段增量注入 / 大结果存磁盘与可逆折叠 / 压缩来源标注与摘要核验 | [03](./references/03-context-and-compaction.md) |
-| 越权读写、审批后参数被篡改、审批疲劳、提示词注入外泄私有数据 | 权限固定优先级（拒绝 > 询问 > 允许）/ 隔离审批审查器（绑定指纹与策略版本）/ 按任务意图授权 / 致命三要素隔离 | [04](./references/04-tools-permissions-and-security.md) |
-| 轻量小模型输出畸形 JSON、不调工具、思考块签名丢失、空闲缓存失效 | 模型接口适配 / 改用纯文本格式解析兜底 / 保留思考块签名 / 空闲缓存保活、增量续接与改思考等级保缓存 | [05](./references/05-model-adapter-and-weak-models.md) |
-| 跨会话记忆串号、旧结论反复复活、Skill 占满窗口 | 按稳定主体 ID 隔离 / 按“生效时间 + 记录时间”淘汰旧结论 / 技能清单篇幅上限与去重 | [06](./references/06-memory-skills-and-knowledge.md) |
-| 验收结果不可复现、测试误报或评测环境被 Agent 污染 | 模拟回复结果可复现 / 隔离出错或环境异常的测试 / 完整记录发给模型的请求 | [07](./references/07-acceptance-test-suite.md) |
-| 多 Agent 互踩文件、同源报告误判多方印证、预算/用量失真 | 限制嵌套深度 / `fresh` 与 `fork` 启动分离 / 共享留言板 / 独立工作目录（Worktree）/ 子代理用量归集 | [08](./references/08-multi-agent-orchestration.md) |
-| MCP 撑爆上下文、Code Mode 越权/逃逸/超时、插件漂移、守卫 Hook 崩溃放行 | 懒加载与受限代码编排（Code Mode）权限穿透 / 定义漂移检测 / 安全类守卫 Hook 故障默认拒绝（fail-closed） | [09](./references/09-mcp-plugins-and-hooks.md) |
-| 回滚后文件与对话错位、旧测试结论未失效、外部副作用重跑 | 对话与文件同时打包快照 / 隔离开已发出的外部操作 / 恢复前重新核对租约令牌 | [10](./references/10-checkpoints-undo-and-branching.md) |
-| 浏览器操作高耗 Token 或误点、多模态图片超窗 | 优先用网页文字结构的元素编号操作（少截图）/ 图片用量与总预算挂钩 | [11](./references/11-browser-computer-use-and-multimodal.md) |
-| 后台任务丢日志、子任务孤儿泄漏、定时任务（Cron）重入/漏跑、回调（Webhook）重复触发 | 持久化任务图与自底向上中止 / 按正确时区调度防重入 / 校验签名并按唯一编号去重 | [12](./references/12-background-tasks-routines-and-triggers.md) |
-| 流式断线丢消息、跨端审批失效、语音打断误取消后端 | 按消息序号（`seq`）断点续传 / 区分“草稿”与“正式提交”审批 / 区分打断播报与取消后台任务 | [13](./references/13-channels-hitl-and-ux-streaming.md) |
-| 线上质量无声退化、自动化判定器（Judge）偏置、自改进引入回归 | 先收集真实线上错题 / 每个判定器只查一种问题且只答“通过/不通过” / 用“该抓的抓没抓住、该放的放没放过”校准判定器 | [14](./references/14-evals-observability-and-production-ops.md) |
-
-### 开工前默认假设卡
-
-需求未明确时，直接记录以下默认假设并开工；涉及高风险动作默认只起草或请求审批：
-
-| 维度 | 默认取值（除非用户明确覆盖） |
-| --- | --- |
-| 工程等级 | 未说明时按需求规模判断：个人脚本/原型默认 **`Lite`**，正式产品默认 **`Standard`**，长期运行/商业产品默认 **`Production`** |
-| 自主级别与风险 | 低风险只读操作自动执行；写、发、付、删等高风险动作需审批（`ask`）或默认拒绝（`deny`） |
-| 目标语言与依赖 | 沿用用户仓库现有语言、测试框架与锁文件版本；不擅自引入重型框架或升级依赖 |
-| 模型能力档位 | 默认同时兼容旗舰推理模型与轻量小模型（预留 `ModelAdapter` 文本解析兜底与确定性压缩） |
-| 上下文与状态时长 | 多轮持久化会话（单会话内冻结系统前缀）；跨会话记忆默认按主体 ID 隔离 |
-| 验证与降级策略 | 优先编写零 API 依赖的 Mock-Model 单测（用预设回复替代真实模型）；无子 Agent 时标明“同会话自查”，无命令环境则输出人工核验清单 |
+| **`New Build`** | 从零搭建 / 重做内核 | 选工程等级（§2）→ 查产品形态矩阵（00 手册）→ 在用户项目根目录建 `.agent-kernel-progress.md` → 串行施工 | 跳步；多模块预读；无 Mock-Model 证据标 `done` |
+| **`Extend Existing`** | 现有内核叠加新能力 | 核对基线（`Standard`/`Production` 查 `01–07`；`Lite` 补最小前置）→ 选中目标扩展并加回归测试 | 顺手重构无关内核；塞入未选中扩展；升级锁文件 |
+| **`Audit`** | 评审代码 / 设计稿 | 只读对照 §4 十二条红线，输出「违反项 / 文件与行号 / 风险等级 / 最小修复建议」 | 未经授权修改任何代码；把推测当事实 |
+| **`Debug`** | 排查线上 / 测试故障 | 查 `00 手册` 症状表直达唯一模块，输出固定 5 项：症状 / 最早出错边界 / 证据 vs 假设 / 判别检查 / 最小修复与回归 | 盲目重写主循环；未复现多处乱改；跳过回归测试 |
 
 ---
 
-## 2. 工程等级与全形态产品能力矩阵
+## 2. 工程等级（Engineering Profiles）
 
-### 2.1 三档工程等级（先选等级，再裁剪模块）
-
-不要用重型商业底座去砸一个小脚本。开工前先选定工程等级，再决定要加载哪些模块：
-
-| 工程等级 | 适用场景 | 必需模块与状态存储 | 明确不强制 | 不可妥协的安全底线 |
+| 等级 | 适用场景 | 必需模块与状态 | 明确不强制 | 不可妥协底线 |
 | --- | --- | --- | --- | --- |
-| **`Lite`**<br>原型 / 个人工具 | 个人脚本、本地 CLI 原型、概念验证 | **`02` 核心**（最小主循环）+ **`04` 核心**（原子工具与强制安全权限）+ **`07` 核心**（基础 Mock 测试）；用最简内存/单文件状态即可 | 重型持久化、双时间轴记忆、多 Agent、MCP、快照、多渠道、生产评测 | 100% 保留：权限 **`deny > ask > allow`**、输出截断拒绝执行整批工具、凭据不进上下文 |
-| **`Standard`**<br>正式产品 | 面向真实用户的内部/团队应用 | 完整 **`01–07` 内核**（持久化存储、KV-Cache 与上下文压缩、多模型/弱模型适配、按需记忆与 Skills、完整 Mock 验收）+ 按需从 `08–14` 挑 **1–2 个**确实用到的扩展 | 未实际用到的 `08–14` 扩展模块（禁止提前堆砌） | 100% 保留 §4 全部 12 条不变量 |
-| **`Production`**<br>长期运行 / 商业产品 | 多租户 SaaS、7×24 自治后台、高风险商用系统 | 完整 **`01–07` 内核** + 按下方 §2.2 产品形态矩阵叠加**全部对应的 `08–14` 扩展** | 矩阵中标注为 `○` 且业务不涉及的扩展 | 100% 保留 §4 全部 12 条不变量与完整验收门禁 |
+| **`Lite`** | 个人脚本、CLI 原型、PoC | `02 核心` + `04 核心` + `07 核心`（内存/单文件状态） | 重型持久化、压缩、双时间轴记忆、多 Agent、MCP、评测 | `deny > ask > allow`、截断拒执行整批、凭据不进上下文 |
+| **`Standard`** | 内部/团队正式产品 | 完整 `01–07` + 按需挑 1–2 个 `08–14` 扩展 | 未用到的扩展（禁止提前堆砌） | §4 全部 12 条不变量 |
+| **`Production`** | 多租户 SaaS、7×24 自治、商用 | 完整 `01–07` + 按形态矩阵叠加全部对应扩展 | 矩阵标 `○` 且业务不涉及项 | §4 全部 12 条不变量与完整验收门禁 |
 
-> **新增进阶能力按等级启用**：各模块中标注为 `Standard / Production` 或 `Production` 的进阶机制（如来源标注与摘要核验、可逆上下文折叠、世界状态分段注入、空闲缓存保活与增量续接、安全守卫 Hook 故障默认拒绝、隔离审批审查器、任务意图授权、共享留言板、子代理形态细分与专属记忆、用量归集、持久化任务图）均按等级按需启用，**不进入 `Lite`**——`Lite` 始终保持轻量化，仅保留现有最小核心与不可妥协的安全底线。
-
-### 2.2 全形态产品能力矩阵（Production 等级参考）
-
-图例：`●` 该形态在 **`Production`** 等级下的推荐/必选；`○` 可选/按需叠加（仅在需求明确涉及时启用）。`Lite` 与 `Standard` 请直接按上表 §2.1 裁剪，**不要**对简单的本地编程助手强制全部 11 个 `●` 模块。
-
-| Agent 产品形态 | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12 | 13 | 14 |
-| --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| **Coding Agent（编程智能体）** | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ○ | ○ | ● |
-| **General Personal Assistant（通用个人助手）** | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ● | ○ | ● | ● | ○ |
-| **Browser / Desktop Computer-Use Agent（浏览器/桌面操作智能体）** | ● | ● | ● | ● | ● | ● | ● | ○ | ○ | ● | ● | ○ | ● | ● |
-| **Deep Research Agent（深度研究智能体）** | ● | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ● | ○ | ● |
-| **Multi-Channel Bot（多渠道机器人）** | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ○ | ○ | ○ | ● | ● |
-| **Enterprise Workflow / Support Agent（企业工作流/客服）** | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ○ | ○ | ● | ● | ● |
-| **Autonomous Always-On Agent（7×24 自治后台）** | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ● | ● |
-
-> **选型约束**：在 **`Standard` / `Production`** 等级下，`01–07` 是完整共享内核；在 **`Lite`** 等级下只需实现 `02 核心 + 04 核心 + 07 核心`，其余模块标为 `skipped`，但安全底线（权限 `deny > ask > allow`、输出截断拒绝整批执行、凭据不进上下文）在**任何等级都不可裁剪**。`08–14` 一律按等级与业务需要叠加，未选中的模块禁止“顺手提前实现”。若产品涉及语音实时打断或嵌入式设备更新需求，请分别在 [13](./references/13-channels-hitl-and-ux-streaming.md) 与 [11](./references/11-browser-computer-use-and-multimodal.md) 的对应约束下实现。
+> 完整 **8×15 全形态产品能力矩阵**（覆盖 7 类产品形态、`01`–`14` 含 `09a` 与 `09b`）见 [00 手册](./references/00-matrix-glossary-and-debug.md)。
 
 ---
 
-## 3. 按需阅读导航表（When to Read Which File）
+## 3. 按需阅读导航表
 
-**阅读规则**：每次只打开**当前正在施工或排查的 1 个模块**及其直接关联的资产文件；完成并通过验收门禁后，再打开下一行。
+### 3.1 参考模块（`references/`，共 16 份）
 
-### 3.1 深度参考模块（`references/`，共 14 份）
-
-| 序号与链接 | 阶段 | 触发阅读时机 | 核心产出 |
-| --- | --- | --- | --- |
-| [01 数据模型与存储](./references/01-data-model-and-storage.md) | 内核 | 建库、定义会话/消息/工具状态机与事件日志，或查恢复撕裂 | `Session/Message/Part` 模型、6 态 `ToolPart`、只追加日志、租约令牌、来源标注与子代理用量扩展字段 |
-| [02 主循环与控制流](./references/02-agent-loop-and-control-flow.md) | 内核 | 实现执行状态机、预算熔断、取消/纠正、并发批次调度 | 单一主循环、输出截断拦截、循环检测、带版本纠偏与参数级并发分组 |
-| [03 上下文与压缩](./references/03-context-and-compaction.md) | 内核 | 排布提示词前缀、落盘大输出、预算扣减与历史压缩 | 冻结前缀、大结果存盘、结构化压缩与兜底、来源标注与摘要核验、可逆折叠、世界状态分段增量注入 |
-| [04 工具、权限与安全](./references/04-tools-permissions-and-security.md) | 内核 | 注册原子工具、实现路径/Shell 隔离、权限裁决与审批绑定 | 统一工具注册表、`deny > ask > allow`、指纹审批、沙箱与致命三要素阻断、隔离审批审查器、按任务意图授权 |
-| [05 模型适配与轻量小模型](./references/05-model-adapter-and-weak-models.md) | 内核 | 接入多种大模型服务、处理加密签名思考块或兼容轻量小模型 | `ModelAdapter` 协议层、缓存断点、空闲缓存保活与增量续接、改思考等级保缓存、无原生工具调用兼容 |
-| [06 记忆、Skills 与检索](./references/06-memory-skills-and-knowledge.md) | 内核 | 实现长期记忆、计划文件、Skill 渐进加载或混合检索 | 三层记忆与双时间轴、草案归并、子代理专属记忆作用域、1% 预算 Skill 加载器、本地优先检索链路 |
-| [07 Mock 验收测试套件](./references/07-acceptance-test-suite.md) | 内核 | 内核 `01–06` 完成验收，或重构后回归验证不变量 | 零 API 确定性 Mock-Model 测试套件（T01–T27）、反向违规验证、隔离评测与全量报告 |
-| [08 多 Agent 编排](./references/08-multi-agent-orchestration.md) | 扩展 | 需并行只读探索、干净审查或隔离写入子任务时 | 协调者/Worktree、独立审查器、共享留言板、子代理形态细分（`fresh`/`fork`/续接/禁写报告文件）与用量归集 |
-| [09 MCP、插件与 Hooks](./references/09-mcp-plugins-and-hooks.md) | 扩展 | 接入外部 MCP 服务、受限代码编排（Code Mode）、插件 SDK 或生命周期钩子 | 懒加载/Code Mode 隔离与权限穿透、漂移检测、信任门禁、明确阻断 vs 守卫故障默认拒绝（fail-closed） |
-| [10 检查点、回滚与分叉](./references/10-checkpoints-undo-and-branching.md) | 扩展 | 需撤销/重做、会话分叉尝试或时间旅行回放调试时 | 对话+工作区双轨原子快照、共享前段对话的分叉、外部副作用隔离与失效传播 |
-| [11 浏览器、桌面与多模态](./references/11-browser-computer-use-and-multimodal.md) | 扩展 | 需操作网页/桌面界面、解析图像文档或生成安全 UI 时 | 网页文字结构编号（Refs）+ 浏览器控制协议（CDP）主方案、视觉截图按需辅轨、多模态预算联动与隔离渲染规范 |
-| [12 后台任务与定时触发](./references/12-background-tasks-routines-and-triggers.md) | 扩展 | 需异步任务、定时例程（Cron）、外部回调（Webhook）触发或持久工作流时 | 后台执行句柄与唤醒、持久化任务图与等待策略/自底向上中止、时区防重入调度、验签防重复触发与静默时段 |
-| [13 多渠道与人机协作](./references/13-channels-hitl-and-ux-streaming.md) | 扩展 | 接入即时通讯/网页/命令行/语音多端、流式推送或审批交互时 | 统一渠道适配器（`ChannelAdapter`）、按 `seq` 断线续传、草稿/提交分离审批、语音打断语义 |
-| [14 评测与生产运维](./references/14-evals-observability-and-production-ops.md) | 扩展 | 搭建生产监控、错误发现、自动化 Judge 校准与受控自改进 | 轨迹脱敏采集、子代理成本归因、单一失败模式二元 Judge、TPR/TNR 校准、回归门禁与回滚 |
+| 模块 | 阶段 | 触发时机与核心产出 |
+| --- | --- | --- |
+| [00 矩阵、术语与排查](./references/00-matrix-glossary-and-debug.md) | 查表 | 查术语速记、Debug 症状表、默认假设卡、8×15 产品矩阵、进度模板与反借口表 |
+| [01 数据模型与存储](./references/01-data-model-and-storage.md) | 内核 | `Session/Message/Part`、6 态 `ToolPart`、Append-Only 日志、租约令牌与 `ProvenanceMeta` |
+| [02 主循环与控制流](./references/02-agent-loop-and-control-flow.md) | 内核 | 单一主循环、截断拦截、循环熔断、带版本 `Steering` 与并发分组 |
+| [03 上下文与压缩](./references/03-context-and-compaction.md) | 内核 | 前缀冻结、大结果落盘、结构化压缩与核验、可逆折叠、世界状态增量注入 |
+| [04 工具、权限与安全](./references/04-tools-permissions-and-security.md) | 内核 | 工具注册、`deny > ask > allow`、哈希审批、致命三要素隔离、任务意图授权 |
+| [05 模型适配与轻量小模型](./references/05-model-adapter-and-weak-models.md) | 内核 | `ModelAdapter`、思考块签名、空闲缓存保活与增量续接、无原生工具调用兜底 |
+| [06 记忆、Skills 与检索](./references/06-memory-skills-and-knowledge.md) | 内核 | 双时间轴记忆、草案归并、子代理记忆作用域、1% 预算 Skill 加载、本地检索 |
+| [07 Mock 验收测试套件](./references/07-acceptance-test-suite.md) | 内核 | 零 API 确定性 Mock-Model 测试（T01–T27）、反向违规验证与隔离评测 |
+| [08 多 Agent 编排](./references/08-multi-agent-orchestration.md) | 扩展 | `fresh`/`fork` 子代理、Worktree、留言板、独立审查与用量归集 |
+| [09a MCP 与受限代码编排](./references/09a-mcp-and-code-mode.md) | 扩展 | MCP 懒加载目录、Code Mode 真隔离解释器、权限穿透、三重硬预算与不重放 |
+| [09b 插件与生命周期 Hooks](./references/09b-plugins-and-hooks.md) | 扩展 | 插件 SDK、信任门禁、定义漂移检测、守卫 Hook 默认拒绝（`fail-closed`） |
+| [10 检查点、回滚与分叉](./references/10-checkpoints-undo-and-branching.md) | 扩展 | 对话+工作区双轨原子快照、共享前缀分叉、外部副作用隔离与失效传播 |
+| [11 浏览器、桌面与多模态](./references/11-browser-computer-use-and-multimodal.md) | 扩展 | 无障碍树 Refs/CDP 主方案、截图辅轨、多模态预算联动与隔离渲染 |
+| [12 后台任务与定时触发](./references/12-background-tasks-routines-and-triggers.md) | 扩展 | 后台句柄、持久化任务图、自底向上中止、时区 Cron 防重入、Webhook 验签去重 |
+| [13 多渠道与人机协作](./references/13-channels-hitl-and-ux-streaming.md) | 扩展 | `ChannelAdapter`、按 `seq` 续传、草稿/提交分离审批、语音打断语义 |
+| [14 评测与生产运维](./references/14-evals-observability-and-production-ops.md) | 扩展 | 轨迹脱敏、子代理成本归因、单一失败模式二元 Judge、TPR/TNR 校准与回归门禁 |
 
 ### 3.2 机器可读资产（`assets/`，共 8 份）
 
-> **唯一真相来源（Single Source of Truth）**：`assets/*.schema.json` 是所有持久化与序列化数据结构的唯一真相来源。凡是模块正文、接口、伪代码、示例中的持久化/序列化数据结构，字段名、枚举值、必填项都必须与对应 Schema 完全一致；若实现语言内部使用驼峰命名，必须有明确的一对一映射，且落盘/传输 JSON 一律使用 Schema 的 `snake_case` 字段名。
+> **唯一真相来源**：所有落盘/传输 JSON 一律严格对齐对应 Schema 的 `snake_case` 字段、枚举与必填项。
 
-| 资产链接 | 对齐模块 | 触发读取时机与核心产出 |
+| 资产 | 对齐模块 | 核心用途 |
 | --- | --- | --- |
-| [session-message-part.schema.json](./assets/session-message-part.schema.json) | 01、10、13 | 编写/校验会话、消息、多类消息部件（`Part`）与 6 态 `ToolPart` 数据结构时 |
-| [event-log.schema.json](./assets/event-log.schema.json) | 01、02、04、06、07、09、10、12–14 | 定义只追加事件信封、按 `seq` 续传、租约令牌与审计事件类型时 |
-| [run-config.schema.json](./assets/run-config.schema.json) | 02、03、05、07、08、11、12、14 | 配置步数/Token 预算、压缩阈值、循环检测、前缀冻结、轻量小模型与静默时段时 |
-| [tool-def.schema.json](./assets/tool-def.schema.json) | 04、05、09、11 | 声明工具风险等级、幂等性（重复执行不产生额外副作用）、超时、并发策略、截断模式与懒加载元数据时 |
-| [permission-rule.schema.json](./assets/permission-rule.schema.json) | 04、07–09、11–13 | 实现分层权限规则（策略/会话/持久化）、参数约束与审批参数指纹（哈希）绑定时 |
-| [compaction-prompt.md](./assets/compaction-prompt.md) | 03 | 实现大模型上下文压缩调用（作为历史末尾追加消息，严格校验正常结束 `stop`）时 |
-| [memory-consolidation-prompt.md](./assets/memory-consolidation-prompt.md) | 06 | 实现离线隔离子会话的记忆去重归并（双时间轴、先落草案区）时 |
-| [reviewer-prompt.md](./assets/reviewer-prompt.md) | 08、14 | 实现干净上下文独立代码审查，或单一失败模式（`failure_mode_id`）二元校准判定器时 |
+| [session-message-part.schema.json](./assets/session-message-part.schema.json) | 01、10、13 | 会话、消息、`Part` 与 6 态 `ToolPart` |
+| [event-log.schema.json](./assets/event-log.schema.json) | 01、02、04、06、07、09a/09b、10、12–14 | 只追加事件信封、`seq` 续传、租约令牌与审计事件 |
+| [run-config.schema.json](./assets/run-config.schema.json) | 02、03、05、07、08、11、12、14 | 预算、压缩阈值、熔断、前缀冻结与静默时段 |
+| [tool-def.schema.json](./assets/tool-def.schema.json) | 04、05、09a/09b、11 | 风险等级、幂等性、超时、并发策略与懒加载元数据 |
+| [permission-rule.schema.json](./assets/permission-rule.schema.json) | 04、07–08、09a/09b、11–13 | 分层权限规则、参数约束与审批哈希绑定 |
+| [compaction-prompt.md](./assets/compaction-prompt.md) | 03 | 末尾追加压缩调用提示词（校验 `stop`） |
+| [memory-consolidation-prompt.md](./assets/memory-consolidation-prompt.md) | 06 | 隔离子会话记忆归并提示词（先落草案区） |
+| [reviewer-prompt.md](./assets/reviewer-prompt.md) | 08、14 | 独立代码审查与二元校准 Judge 提示词 |
 
 ---
 
-## 4. 全局 12 条架构不变量（必须 / 严禁）
+## 4. 全局 12 条架构不变量
 
-无论处于哪种模式（`New Build` / `Extend Existing` / `Audit` / `Debug`），以下 12 条都是不可突破的硬性红线，上层扩展不得绕过：
+所有模式与上层扩展均不得突破以下硬性红线：
 
-1. **KV-Cache 前缀冻结**：`system_prompt`、`frozen_tools` 与历史前段在单次会话内必须字节级保持稳定；**严禁**在系统提示词里塞入动态时间戳、随机数或每轮变化的工具列表（动态信息只能作为末尾新消息追加）。
-2. **先记意图再动手（Intent-Before-Action）**：执行任何有副作用的外部操作或工具前，**必须**先把意图、参数和租约令牌（Fencing Token，用于防旧进程覆盖新数据）写入存储或事件日志，确保崩溃恢复时能分清“还没执行”还是“结果未知”。
-3. **禁止执行截断批次**：当模型返回 `finish_reason == "length"`（输出被长度上限截断）或参数 JSON 不完整时，**严禁**执行该批里的任何工具调用；必须拦截并反馈给模型重试，或触发上下文压缩。
-4. **工具调用配对完整**：每一次 `tool_call` 与 `tool_result` 都必须通过唯一 ID 严格成对闭合；压缩或中断时**严禁**留下悬空的工具调用，也**严禁**伪造“已成功执行”的假结果凑数。
-5. **允许规则永不覆盖显式拒绝**：权限裁决遵循固定的优先级规则（`deny > ask > allow`，即“拒绝”永远高于“询问”，高于“允许”）；**严禁**让会话级或持久化 `allow`、自动批准模式或子 Agent 委派绕过策略级显式 `deny` 及受保护路径。
-6. **审批与参数哈希绑定**：人工审批（HITL，Human-in-the-Loop）记录必须通过加密哈希（相当于内容指纹）绑定规范化参数、操作主体、目标、作用域与策略版本（防止 TOCTOU 时间差调包攻击）；执行前只要任一字段变化，旧审批立即作废并重新确认。
-7. **致命三要素隔离**：同一执行上下文若同时具备「私有敏感数据 + 不可信外部内容 + 对外发送/通信能力」，**必须**触发隔离、阻断或强制审批，禁止静默放行。
-8. **凭据不进上下文**：API Key、Token、密码与私密凭证**严禁**写入系统提示词、工具返回值、事件日志明文或长期记忆；认证与凭据注入必须由宿主安全层绕过模型直接完成。
-9. **把错误当成有用反馈**：工具异常、权限拒绝、参数校验失败与沙箱报错**必须**转成结构化、可操作的脱敏反馈返回给模型，**严禁**静默吞掉错误或让主循环直接崩溃。
-10. **默认单 Agent 写入串行**：单 Agent 能做完的事就不要拆；确需多 Agent 并行修改文件时，**必须**使用独立的工作目录（Worktree）与串行合入规则，**严禁**让多个执行者同时覆写同一个目录。
-11. **为轻量小模型准备兜底**：底层循环不能假设模型永远擅长推理和原生 Tool Calling；**必须**在适配层提供文本解析兜底、严格参数格式（Schema）校验、确定性 `basic` 压缩与死循环熔断。
-12. **先验证再宣称完成**：宣称任何模块修好或完工前，**必须**附带本轮新执行命令的真实输出、退出码与通过摘要；**严禁**用“应该能过”“之前跑过”或肉眼看代码替代测试证据。
+1. **KV-Cache 前缀冻结**：`system_prompt`、`frozen_tools` 与历史前段单会话内字节级稳定；动态信息只能放末尾新消息。
+2. **先记意图再动手**：执行有副作用的工具前必须先写入意图、参数与租约令牌（Fencing Token），崩溃后可区分未执行与结果未知。
+3. **禁止执行截断批次**：`finish_reason == "length"` 或参数 JSON 不完整时，严禁执行该批任何工具调用，拦截反馈重试或压缩。
+4. **工具调用配对完整**：`tool_call` 与 `tool_result` 须按唯一 ID 严格成对闭合；严禁悬空或伪造假成功结果。
+5. **允许永不覆盖拒绝**：权限裁决固定 `deny > ask > allow`；会话/持久 `allow`、自动批准与子代理均不得绕过策略级显式 `deny`。
+6. **审批与参数哈希绑定**：HITL 审批须用加密哈希绑定规范化参数、主体、目标、作用域与策略版本（防 TOCTOU）；任一变化即作废重审。
+7. **致命三要素隔离**：同一上下文同时具备「私有敏感数据 + 不可信外部内容 + 对外发送能力」时必须隔离、阻断或强制审批。
+8. **凭据不进上下文**：Key、Token、密码严禁写入提示词、工具输出、事件日志明文或记忆；由宿主安全层代为注入。
+9. **错误转结构化反馈**：工具异常、权限拒绝与校验失败须转为可操作的脱敏反馈返回模型，严禁静默吞错或崩溃退出。
+10. **默认单 Agent 串行写入**：确需多 Agent 并行改文件时必须使用独立 Worktree 与串行合入，严禁同目录并发覆写。
+11. **为轻量小模型兜底**：适配层必须预留文本解析兜底、严格 Schema 校验、确定性 `basic` 压缩与死循环熔断。
+12. **先验证再宣称完成**：宣称修好或完工必须附本轮新执行命令的真实输出、退出码与通过摘要，严禁凭旧结果或目测作结。
 
 ---
 
-## 5. 严格顺序施工协议（Sequential Build Protocol & Hard Gate）
-
-### 5.1 标准施工顺序
+## 5. 顺序施工协议与硬性门禁
 
 ```text
-[Lite 等级：原型 / 个人工具（内存或单文件状态）]
-  02 核心 → 04 核心 → 07 核心（安全底线不裁剪，其余模块标 skipped）
-
-[Standard / Production 等级：完整内核严格串行，不可跳步]
-  01 → 02 → 03 → 04 → 05 → 06 → 07 (含反向违规验证，通过后冻结内核基线)
-                                     │
-                                     ▼
-[按需扩展：Standard 仅挑 1–2 个；Production 按 §2.2 矩阵叠加]
-  选中 08–14 中的 1 个 → 跑通该模块单测 → 重跑 07 内核回归测试 → 下一个选中模块
+Lite:                  02 核心 → 04 核心 → 07 核心（其余标 skipped，安全底线不裁剪）
+Standard / Production: 01 → 02 → 03 → 04 → 05 → 06 → 07（过反向验证后冻结基线）→ 逐个叠加选中扩展 → 每次重跑 07 回归
 ```
 
-- **`Lite` 阶段**：只需实现 `02` 核心（最小主循环 + 截断拒执行）、`04` 核心（原子工具 + `deny > ask > allow` + 凭据不进上下文）和 `07` 核心（基础 Mock 测试）；`01/03/05/06` 与 `08–14` 可在账本中标为 `skipped`。
-- **`Standard` / `Production` 核心底座阶段（不可跳过、严格串行）**：`01 → 02 → 03 → 04 → 05 → 06 → 07`。
-- **内核验收关卡**：模块 `07` 的 Mock-Model 自动化验收套件全部通过（包含关键安全测试的反向验证，确认故意违规真的会被抓出来），方可冻结内核基线。
-- **能力叠加阶段**：通过 `07` 后，按 §2.1/§2.2 逐个叠加选中的 `08–14` 模块；每新增一个扩展模块，必须先跑通自身单测，再重跑 `07` 内核回归测试。
-
-### 5.2 项目进度文件 `.agent-kernel-progress.md`
-
-所有 `New Build` 与 `Extend Existing` 任务必须在**用户项目根目录**维护 `.agent-kernel-progress.md`（**禁止写入本规范目录**）。它是上下文压缩、中断续跑与跨模型交接的唯一施工账本，每个模块收尾时必须就地更新：
-
-```markdown
-# Agent Kernel 施工进度
-
-- 工程等级：Lite / Standard / Production
-- 产品形态：<如 Coding Agent / Enterprise Workflow Agent>
-- 目标语言与模型档位：<如 Python / 已启用轻量小模型兜底>
-- 选中扩展模块：<如 Standard 选 09, 10；Lite 填无（未选中项禁止实现）>
-- 当前活动模块：<例如 02>
-
-| 模块 | 状态 | 产出文件 | 最近测试命令 | 通过摘要（含退出码/提交或版本） |
-| --- | --- | --- | --- | --- |
-| 01 数据模型与存储 | done / skipped | src/store/... | pytest tests/test_01_*.py | 12/12 passed, exit 0, rev a1b2c3d |
-| 02 主循环与控制流 | in_progress | - | - | - |
-| 03–07 / 选中扩展 | pending / skipped | - | - | - |
-```
-
-状态只允许使用：`pending` / `in_progress` / `blocked` / `done` / `skipped`（`skipped` 仅用于 `Lite` 等级明确豁免的 `01/03/05/06` 重型能力或未选中的 `08–14` 扩展模块；**安全底线绝不得标为 `skipped`**）。每次会话恢复时，**第一步先读 `.agent-kernel-progress.md`**，然后只加载“当前活动模块”对应的那 1 份 `references/*.md`。
-
-### 5.3 硬性门禁规则（Hard Gate Rule）
-
-> **硬性门禁**：`没有本轮新跑通的 Mock-Model 自动测试证据前，任何模块一律不得标记为 done，禁止跳步进入下一模块。`
-
-单模块闭环步骤：
-1. 读取本模块 `references/XX-*.md` 与直接对齐的 `assets/*`。
-2. 编写最小实现和确定性 Mock-Model 测试（覆盖正常路径、边界情况与违规拦截）。
-3. 完整运行测试命令，核验全部输出与退出码 `0`（失败就只修当前模块；连续失败 3 次时输出最小故障报告并标为 `blocked`，不要强行推进）。
-4. 对关键安全与熔断断言做一次**反向验证**：故意注入一次违规模拟行为，确认测试确实会报错拦截。
-5. 将本轮真实命令、通过数与退出码写入 `.agent-kernel-progress.md`，然后才允许把状态改为 `done` 并打开下一模块。
-
-**有效证据 vs 无效证据**：
-
-| 宣称结论 | 必需的新证据（缺一不可） | 不算数 / 禁止采信 |
-| --- | --- | --- |
-| “模块 XX 单测通过” | 本轮完整测试命令、真实退出码 `0`、通过/失败计数 | 上一轮旧结果、“代码看起来没问题”、跳过部分用例 |
-| “权限/熔断/防截断已生效” | 正向放行测试 + 反向违规拦截测试均通过 | 只测正常路径、只在注释里写“默认拒绝” |
-| “内核基线验收完成” | `07` 全量套件退出码 `0`，且断言文件未被篡改 | 手工聊两句正常、跳过反向验证用例 |
-| “轻量小模型兼容已就绪” | 无原生工具调用 Mock 场景跑通解析兜底、校验与熔断 | 只用旗舰推理模型试跑一次成功 |
+- **进度账本**：所有 `New Build` / `Extend Existing` 须在**用户项目根目录**维护 `.agent-kernel-progress.md`（严禁写入本规范目录）；恢复会话第一步先读它并用 `python3 scripts/check_progress.py` 核验。完整模板与通用反借口表见 [00 手册](./references/00-matrix-glossary-and-debug.md)。
+- **Hard Gate**：没有本轮新跑通的 Mock-Model 测试证据（真实命令、退出码 `0`、通过/失败计数，且安全与熔断断言完成反向违规验证）前，**严禁标记 `done` 或跳入下一模块**；连续失败 3 次即输出最小故障报告并标 `blocked`。
 
 ---
 
-## 6. 通用反借口表（Anti-Rationalization Table）
+## 6. 确定性校验命令
 
-出现以下任一念头时，**立即停手**，按右列要求执行：
+交付规范修改或验收施工进度时，直接运行仓库内置校验脚本：
 
-| 常见偷懒借口 | 必须执行的硬性要求 |
-| --- | --- |
-| “先把逻辑写完，最后一起补测试。” | **禁止。** 拖延测试必然导致契约漂移和隐蔽回归。当前模块没有本轮新跑通的 Mock-Model 测试证据前，不得标 `done`，不得读下一模块。 |
-| “把动态时间戳放系统提示词里无所谓。” | **禁止。** 哪怕只变一个字节，也会让整段会话的 KV-Cache 前缀失效，延迟和费用成倍上升。系统前缀必须冻结，动态时间/状态一律放末尾消息。 |
-| “直接把所有 MCP 工具全塞进列表省事。” | **禁止。** 全量工具定义会撑爆上下文、污染前缀缓存，还会明显拉低轻量小模型选工具的准确率。必须按 [09](./references/09-mcp-plugins-and-hooks.md) 做元数据目录和懒加载，且动态发现不自动授予权限。 |
-| “先跳过权限/压缩，后面再加。” | **禁止。** 后补安全几乎必然要重写主调用链，而且测试阶段就容易越权或爆窗。权限裁决（04 核心）、输出截断拒执行（02 核心）与凭据隔离属于**所有等级不可裁剪的安全底线**，必须默认失败关闭（fail-closed，出错时倾向拒绝而非放行）；`Standard` 与 `Production` 等级下压缩回退（03）同样属于必选项（仅短会话 `Lite` 原型可暂缓重型压缩）。 |
-| “凭记忆把所有模块一口气写完。” | **禁止。** 靠记忆批量生成很容易漏掉状态机分支、配对校验和哈希绑定。每次只能加载 1 个模块，逐段更新 `.agent-kernel-progress.md` 并过门禁。 |
-| “这个轻量小模型不支持工具调用就算了。” | **禁止。** 本底座必须做到模型无关。遇到没有原生 Tool Calling 或 JSON 容易写坏的模型，不要改坏主循环，按 [05](./references/05-model-adapter-and-weak-models.md) 在适配层启用文本协议回退、Schema 修复和循环熔断。 |
+```bash
+python3 scripts/validate_schemas.py   # 校验 assets/*.schema.json 语法与引用完整性
+python3 scripts/check_links.py        # 校验 SKILL.md 与 references/ 单层链接及锚点有效
+python3 scripts/check_progress.py     # 校验 .agent-kernel-progress.md 状态流转与门禁证据
+python3 scripts/lint_skill.py         # 校验 SKILL.md 行数、token 预算、frontmatter 与命名规范
+```
 
----
-
-## 交付自检清单
-
-结束当前回合前逐项确认：
-- [ ] 是否明确判定了模式（`New Build` / `Extend Existing` / `Audit` / `Debug`），且在 `Audit` 模式下未擅自修改代码？
-- [ ] 是否只加载了当前必需的模块与资产，没有无故预读全量 `references/`？
-- [ ] 若改动了代码，是否同步更新了用户项目根目录的 `.agent-kernel-progress.md`，并附带本轮新执行测试的真实输出与退出码？
-- [ ] 若仍存在未验证项或降级能力（如无命令执行环境 / 同会话自查），是否如实标注而非宣称已通过？
+**收尾自检**：模式已判定且 `Audit` 未改代码？仅加载必需单模块？改动已更新项目进度账本并附本轮真实退出码？降级/未验证项已如实标注？

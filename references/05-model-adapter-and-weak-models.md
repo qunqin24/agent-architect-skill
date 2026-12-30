@@ -1,9 +1,9 @@
 # 05. 模型适配层与弱模型兼容（Model Adapter & Weak-Model Compatibility）
 
 > **模块定位**：把不同大模型厂商的协议差异、能力开关、思考块加密签名（厂商用来证明推演内容未被篡改的校验码）、缓存断点规则和重试逻辑全部隔离在适配层里，并为不支持原生工具调用（模型直接输出结构化调用指令，而非普通聊天文字）或容易传错参数的轻量/弱模型提供确定性的兼容保护。  
-> **前置依赖**：[01 数据模型与持久化存储](./01-data-model-and-storage.md)、[02 Agent 主循环](./02-agent-loop-and-control-flow.md)。  
+> **前置依赖**：01 数据模型与持久化存储（按 SKILL.md §3 按需加载）、02 Agent 主循环（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/tool-def.schema.json`](../assets/tool-def.schema.json)。  
-> **关联模块**：[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)、[07 Mock 验收测试](./07-acceptance-test-suite.md)。
+> **关联模块**：03 上下文与压缩（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）、07 Mock 验收测试（按 SKILL.md §3 按需加载）。
 
 > **术语速览**（首次阅读本模块时可快速对照）：
 > - **Token**：大模型计算文本长度和计费的基本单位，大致相当于一个英文词或 1–2 个汉字。
@@ -14,6 +14,18 @@
 > - **思考块（Reasoning / Thinking 块）**：推理模型在正式回答前生成的内部推演片段，常附带加密签名。
 > - **Schema（JSON Schema）**：用 JSON 写成的格式说明书，规定工具参数有哪些字段、各是什么类型、哪些必填。
 > - **Canonical JSON（规范化 JSON）**：把对象的所有键名递归按字母顺序排好后再序列化，保证同一结构每次生成的字节串一模一样。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -66,7 +78,7 @@
 | **仅支持系统提示与消息断点的缓存协议** | `system_and_message_breakpoint` | 忽略工具定义上的断点，仅启用 `targets: ["system", "messages"]`。 |
 | **仅使用最后一个断点的缓存协议** | `last_breakpoint_only` | 只认请求里的最后一个断点。如果在消息尾部自动打点，每轮对话都会让该断点位置变化，导致重写整段缓存反而更贵，因此**禁止尾部自动打点**（`cache_tail_enabled: false`，对齐 `run-config.schema.json` 的 `kv_cache.cache_tail_enabled`）。 |
 
-此外，一次性辅助请求（如压缩摘要或分支摘要）必须强制设置 `cacheRetention: "none"`（除非明确复用原前缀做原地压缩，见 [03 上下文与压缩](./03-context-and-compaction.md)），防止白白支付高额缓存写入费用。
+此外，一次性辅助请求（如压缩摘要或分支摘要）必须强制设置 `cacheRetention: "none"`（除非明确复用原前缀做原地压缩，见 03 上下文与压缩（按 SKILL.md §3 按需加载）），防止白白支付高额缓存写入费用。
 
 ### 2.4 错误深层挖掘、传输降级与禁止会话中途热切模型
 
@@ -280,7 +292,7 @@ export type ModelErrorKind =
 | `server_error` | HTTP 500/502/503/529（服务端故障或过载，尊重 `x-should-retry`） | 指数退避；WebSocket 多次失败可降级 HTTPS | 3–10 次，封顶 `10s–15s` |
 | `strict_tool_rejected` | strict 数量/关键字拒绝 | 记住该 `sessionId`（有界集合 10k），**整会话降级非 strict** | 重发 1 次 |
 | `invalid_reasoning` | 报错含 reasoning 且发出过 `signature: ""` | 记住 `routeKey` 强制要求签名，剥离空签名块 | 重发 1 次 |
-| `context_overflow` | 排除 `RATE_LIMIT_PATTERNS` 后匹配溢出码/语义 | 移交 [03 上下文与压缩](./03-context-and-compaction.md) | 压缩后重发 1 次 |
+| `context_overflow` | 排除 `RATE_LIMIT_PATTERNS` 后匹配溢出码/语义 | 移交 03 上下文与压缩（按 SKILL.md §3 按需加载） | 压缩后重发 1 次 |
 
 - **模型切换 / 降级铁律**：只在以下三个边界允许切换模型，并必须记录事件日志：
   1. 会话尚未发出首轮请求前的故障路由；
@@ -335,7 +347,7 @@ function repair_unambiguous_args(tool_name, raw_args, schema, tool_registry, dep
 #### (c) 防跑偏脚手架（Weak-Model Scaffolding）
 
 - **单步聚焦**：在弱模型配置下，系统提示词与 `<system-reminder>`（运行时附加在末尾的内部提示块）约束“每轮只专注当前最小一步，先验证再推进”。同时**禁用多工具并发盲改**：把 `write/edit/shell` 强制设为单步串行，每次只允许 1 个变更调用，确认结果后再发下一步。
-- **显式检查清单**：通过工作计划文件（见 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）要求每次变更后勾销并附带真实命令输出证据。
+- **显式检查清单**：通过工作计划文件（见 06 记忆与 Skills（按 SKILL.md §3 按需加载））要求每次变更后勾销并附带真实命令输出证据。
 - **Schema 精准自愈错误格式**：
 
 ```json
@@ -465,6 +477,6 @@ function classify(err: any) {
 
 1. **新增协议 / 网关适配器**：实现 `ModelAdapter` 接口并注册 `ModelCapabilities` 映射表，跑通第 6 节一致性门禁即可零改内核上线。
 2. **自定义弱模型 Profile**：业务层可按模型档位开启 `weak_model` 包装器，配置别名映射表、是否允许单轮多写工具并发、以及最大连续自愈重试次数。
-3. **跨模型路由与成本网关**：在**新会话创建**与**子 Agent 分派**两个边界接入 `ModelRouter`（按任务复杂度/风险/预算选型），记录每条 `routeKey` 的缓存命中率与延迟指标（详见 [14 评测与可观测性](./14-evals-observability-and-production-ops.md)）。
+3. **跨模型路由与成本网关**：在**新会话创建**与**子 Agent 分派**两个边界接入 `ModelRouter`（按任务复杂度/风险/预算选型），记录每条 `routeKey` 的缓存命中率与延迟指标（详见 14 评测与可观测性（按 SKILL.md §3 按需加载））。
 4. **传输层降级钩子**：针对支持多传输（如 WebSocket / HTTPS SSE）的协议，在适配器内部维护状态机降级，对主循环保持 `StreamEvent` 契约完全透明。
-5. **自定义压缩/摘要模型绑定**：若允许独立小模型摘要（关闭缓存写入 `cacheRetention="none"`），必须通过显式配置注入并复用 [03 上下文与压缩](./03-context-and-compaction.md) 的残缺摘要拒存护栏。
+5. **自定义压缩/摘要模型绑定**：若允许独立小模型摘要（关闭缓存写入 `cacheRetention="none"`），必须通过显式配置注入并复用 03 上下文与压缩（按 SKILL.md §3 按需加载） 的残缺摘要拒存护栏。

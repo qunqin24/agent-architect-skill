@@ -1,9 +1,9 @@
 # 07. Mock-Model 自动化验收测试套件（Acceptance Test Suite）
 
 > **模块定位**：提供跨语言、零真实 API 依赖、100% 确定性的内核验收门禁。通过脚本化假模型（`MockModelAdapter`）回归验证全部核心架构不变量（Invariant，指系统在任何情况下都必须守住的硬规矩），确保改完代码没把老功能改坏。  
-> **前置依赖**：[01 数据模型与持久化](./01-data-model-and-storage.md) ～ [06 记忆、Skills 与知识](./06-memory-skills-and-knowledge.md)。  
+> **前置依赖**：01 数据模型与持久化（按 SKILL.md §3 按需加载） ～ 06 记忆、Skills 与知识（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/permission-rule.schema.json`](../assets/permission-rule.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
-> **关联模块**：[14 评测、可观测性与生产运维](./14-evals-observability-and-production-ops.md)。
+> **关联模块**：14 评测、可观测性与生产运维（按 SKILL.md §3 按需加载）。
 
 > **术语速览**（首次阅读本模块时可快速对照）：
 > - **MockModelAdapter（脚本化假模型）**：不连真实大模型 API，而是按测试脚本预设的顺序吐出回复、报错或流式事件，用于离线确定性测试。
@@ -12,6 +12,18 @@
 > - **致命三要素**：同一会话里同时具备“读取私有数据 + 接触不可信外部内容 + 对外发送/高危操作”，凑齐后容易被提示词注入窃取数据。
 > - **污点标记（Taint）**：会话一旦读过私密数据或不可信网页，系统就给它贴上标记，用来收紧后续高危操作和长期记忆写入。
 > - **flaky（时好时坏）**：同样代码不改，有时通过有时失败的不稳定测试。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -30,7 +42,7 @@
 
 **何时必须读本模块**：每完成一个内核模块（01–06）的施工、切换或新增 `ModelAdapter`、调整压缩/权限/循环逻辑，或准备交付生产内核之前。
 
-**不适用场景**：评估真实模型的领域推理质量与提示词效果（那是 [14 评测与生产运维](./14-evals-observability-and-production-ops.md) 的职责）。
+**不适用场景**：评估真实模型的领域推理质量与提示词效果（那是 14 评测与生产运维（按 SKILL.md §3 按需加载） 的职责）。
 
 ---
 
@@ -512,4 +524,4 @@ assertToolPairsIntact(harness.adapter.lastRequest().messages);
 
 - **`registerScenario(id, setup, script, customAssertions)`**：复用 `TestHarness` 添加业务专属多轮场景（例如“订单退款审批流”“代码审查驳回重做”）。
 - **`registerAdapterContractTest(adapterFactory)`**：为每个新增 LLM 适配器或 MCP 客户端运行统一的序列化稳定性、错误分类与配对完整性测试。
-- **故障转回归管道**：将 [14 评测与生产运维](./14-evals-observability-and-production-ops.md) 中脱敏的线上失败轨迹转换为 `MockStep[]` 脚本，直接挂入本套件持续集成（CI）永久防复发。
+- **故障转回归管道**：将 14 评测与生产运维（按 SKILL.md §3 按需加载） 中脱敏的线上失败轨迹转换为 `MockStep[]` 脚本，直接挂入本套件持续集成（CI）永久防复发。

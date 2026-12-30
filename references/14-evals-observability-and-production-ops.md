@@ -1,6 +1,6 @@
 # 14. 评测、可观测性与生产运维（Evals, Observability & Production Ops）
 
-> 前置依赖：[01 数据模型与存储](./01-data-model-and-storage.md)、[02 主循环与控制流](./02-agent-loop-and-control-flow.md)、[03 上下文与压缩](./03-context-and-compaction.md)、[07 Mock 验收测试套件](./07-acceptance-test-suite.md)。  
+> 前置依赖：01 数据模型与存储（按 SKILL.md §3 按需加载）、02 主循环与控制流（按 SKILL.md §3 按需加载）、03 上下文与压缩（按 SKILL.md §3 按需加载）、07 Mock 验收测试套件（按 SKILL.md §3 按需加载）。  
 > 关联资产：[`../assets/event-log.schema.json`](../assets/event-log.schema.json)、[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/reviewer-prompt.md`](../assets/reviewer-prompt.md)。  
 > 核心边界：**拒绝单一笼统总分**；一切评测、告警与脚手架（Harness，包在模型外面的提示词、工具、权限、循环与评测控制壳）迭代必须源于脱敏后的真实生产轨迹，并严格隔离被测智能体与评测基础设施。  
 > **核心术语速查**：
@@ -11,13 +11,25 @@
 > - **OpenTelemetry（简称 OTel）**：通用的全链路追踪与监控标准。
 > - **脱敏回放**：把真实对话里的密钥、隐私抹掉后，在离线环境里重新演练一遍。
 
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
+
 ---
 
 ## 1. 解决的核心问题
 
 > **举个例子**：小王上线了一个客服智能体，上线前单元测试全绿，线上让大模型裁判每天打 `1–5` 分，平均分高达 `4.2`，看着一片大好。但其实每天有 `0.5%` 的订单被它“谎称已经取消成功”，随机抽 20 条日志根本抽不到；另一边，有人不小心在系统提示词开头塞了个当前时间，导致前缀缓存命中率从 `85%` 暴跌到 `10%`，月底账单翻了 5 倍没人知道。甚至某天沙箱崩了几十次，脚本全算成“新模型能力退化”，害团队误回滚了一个好版本。
 
-通过单元测试和 Mock 验收（[07 验收测试套件](./07-acceptance-test-suite.md)）只证明了“内核没写错”。真正上线后，灾难往往藏在这五处：
+通过单元测试和 Mock 验收（07 验收测试套件（按 SKILL.md §3 按需加载））只证明了“内核没写错”。真正上线后，灾难往往藏在这五处：
 
 1. **指标虚胖与盲目打分**：只看一个 `0–100` 的“综合幻觉分”或 `1–5` 分制主观打分（李克特量表 / Likert 评分），把“答错退货政策”和“谎称已取消订单”混成一个平均分，完全掩盖了严重等级截然不同的错误。
 2. **均匀随机抽样漏掉长尾事故**：日志量上万条后，随机看 20 条几乎永远抽不到占比只有 `0.5%` 却损失巨大的致命故障。
@@ -205,7 +217,7 @@ Trace (trace_id = run_id, 关联 session_id 与 tenant_id)
 | 指标名 | 计算口径 | 参考健康基线 | 告警阈值（触发条件） | 排查首选方向 |
 | --- | --- | --- | --- | --- |
 | **`kv_cache_hit_rate`** | `sum(cache_read_tokens) / max(1, sum(input_tokens + cache_read_tokens + cache_write_tokens))` | 稳定多轮会话 **`> 70%–85%`** | **低于 `50%` 持续 15m** 或较 7 日基线骤降 **`> 20pp`** | 查 `prefix_hash` 是否抖动、是否误塞时间戳、工具是否重排或中途换模型 |
-| **`cost_per_completed_task_usd`** | `sum(total_cost_usd) / max(1, completed_tasks)`（**必须**计入 [08 §3.9](./08-multi-agent-orchestration.md#39-子代理用量归集到父会话适用等级standard--production) 归集到父会话的 `subagent_usage_totals.cost_usd`，严禁只算父会话自身消耗） | 按业务 SLO 设定 | 较基线上升 **`> 30%`** 或单任务触发 `budget_exceeded > 2%` | 查压缩失效、死循环、`cache_hit_rate` 下跌或子智能体滥用 |
+| **`cost_per_completed_task_usd`** | `sum(total_cost_usd) / max(1, completed_tasks)`（**必须**计入 08 §3.9（按 SKILL.md §3 按需加载） 归集到父会话的 `subagent_usage_totals.cost_usd`，严禁只算父会话自身消耗） | 按业务 SLO 设定 | 较基线上升 **`> 30%`** 或单任务触发 `budget_exceeded > 2%` | 查压缩失效、死循环、`cache_hit_rate` 下跌或子智能体滥用 |
 | **`tool_failure_rate`** | `tool_failed / max(1, tool_total)`（拆分 `invalid_args` / `exec_error` / `permission_denied`） | **`< 5%`** | **`> 10%` 持续 10m** 或单工具失败率 **`> 25%`** | 查 Schema 漂移、下游 MCP 服务故障或参数修复命中率 |
 | **`doom_loop_trigger_rate`** | `loop_detected_runs / max(1, total_runs)` | **`< 1%`** | **`> 3%` 持续 15m** | 查工具报错信息是否不可读、提示词是否诱发无效重试 |
 | **`turn_latency_p95_ms`** | 单轮（含首包 `ttft_ms` 与工具执行）P95 延迟 | 按场景分层（对话 vs 长任务） | 超过 SLO **`1.5x` 持续 10m** | 查上游模型服务方退化、同步压缩阻塞或工具超时堆积 |
@@ -283,7 +295,7 @@ span.set_attributes({
 
 ## 5. 分步施工指南
 
-1. **接入脱敏录制与回放（Replay）基础设施**：在 `ModelAdapter` 与 `ToolExecutor` 外层挂接可开关的轨迹录制器（脱敏敏感信息、记录确定性时钟与请求 `prefix_hash`），复用 [07 验收测试套件](./07-acceptance-test-suite.md) 的隔离沙箱运行模式。
+1. **接入脱敏录制与回放（Replay）基础设施**：在 `ModelAdapter` 与 `ToolExecutor` 外层挂接可开关的轨迹录制器（脱敏敏感信息、记录确定性时钟与请求 `prefix_hash`），复用 07 验收测试套件（按 SKILL.md §3 按需加载） 的隔离沙箱运行模式。
 2. **埋点 OpenTelemetry Span 与结构化日志**：按第 3.4 节建立 `Trace -> agent.turn -> llm.call / permission.check / tool.execute / context.compaction / hook.before_stop` 层级；启用非阻塞异步批导出。
 3. **上线核心 SLI 看板与告警**：配置 `kv_cache_hit_rate`、`cost_per_completed_task_usd`、`tool_failure_rate`、`doom_loop_trigger_rate`、`turn_latency_p95_ms` 与 `invalid_run_rate`；演练一次模拟缓存击穿（注入变化前缀），验证告警是否准时触发。
 4. **搭建分层抽样脚本**：实现 `build_stratified_sample()`，接通低成本初筛与人工审阅队列（导出简洁对照视图：输入、关键工具链、最终输出、元数据）。
@@ -328,5 +340,5 @@ span.set_attributes({
 1. **自定义领域错误分类器与断言**：注册业务级 `AssertionPlugin`（如订单状态一致性校验、SQL 只读抽象语法树 AST 校验、法规引用准确度校验），自动挂入离线回归与 CI 门禁。
 2. **自定义 OTel 导出器与指标后端**：通过标准 OTel OTLP（开放遥测传输协议）接口无缝切换至任何开源或自建监控栈（零厂商绑定）。
 3. **自定义初筛（Triage）路由器**：接入低成本分类模型对全量流量打初筛标签，自动将可疑样本推入人工审阅队列与分层抽样池。
-4. **自定义反馈采集器**：接收 [13 渠道与人机协作](./13-channels-hitl-and-ux-streaming.md) 的点赞/点踩、编辑采纳率、审批拒绝原因，统一回流至 `trace_metadata` 供飞轮消费。
+4. **自定义反馈采集器**：接收 13 渠道与人机协作（按 SKILL.md §3 按需加载） 的点赞/点踩、编辑采纳率、审批拒绝原因，统一回流至 `trace_metadata` 供飞轮消费。
 5. **发布门禁与自动回滚钩子**：将回归套件退出码、`invalid_run_rate` 与灰度窗口内的 `kv_cache_hit_rate`、`tool_failure_rate` 接入持续交付（CD）流水线，实现异常自动回滚。

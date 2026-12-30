@@ -1,9 +1,9 @@
 # 08. 多 Agent 编排与独立审查（Multi-Agent Orchestration）
 
 > **模块定位**：在严格遵守“默认单 Agent”的前提下，规范按需拆分的隔离 Subagent（由主 Agent 派出去干单一小任务的独立小助手）、Manager-Worker（管理者拆任务与汇总、执行者各自干活）编排、干净上下文独立审查器（不看执行者草稿、只看需求与改动挑错的审查者）、Git Worktree（基于同一仓库再开一个独立文件夹和分支，让多任务互不干扰地改文件）并行写入、结构化交接契约（写清目标、范围和返回格式的任务单）与全局预算护栏。  
-> **前置依赖**：[01 数据模型与持久化](./01-data-model-and-storage.md)、[02 Agent 主循环](./02-agent-loop-and-control-flow.md)、[04 工具与权限](./04-tools-permissions-and-security.md)。  
+> **前置依赖**：01 数据模型与持久化（按 SKILL.md §3 按需加载）、02 Agent 主循环（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/reviewer-prompt.md`](../assets/reviewer-prompt.md)、[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/permission-rule.schema.json`](../assets/permission-rule.schema.json)。  
-> **关联模块**：[03 上下文与压缩](./03-context-and-compaction.md)、[10 检查点与分叉](./10-checkpoints-undo-and-branching.md)、[12 后台任务](./12-background-tasks-routines-and-triggers.md)。
+> **关联模块**：03 上下文与压缩（按 SKILL.md §3 按需加载）、10 检查点与分叉（按 SKILL.md §3 按需加载）、12 后台任务（按 SKILL.md §3 按需加载）。
 
 > **术语速览**（首次阅读本模块时可快速对照）：
 > - **Token**：大模型计算文本长度和计费的基本单位，大致相当于一个英文词或 1–2 个汉字。
@@ -12,6 +12,18 @@
 > - **轮询（Polling）**：每隔几秒主动去问一次“跑完了吗”。异步任务应禁止轮询，改成结束后自动发通知唤醒。
 > - **diff**：代码改动前后的逐行对比视图。
 > - **PR（Pull Request，合并请求）**：把某分支的改动提交给主分支审核合并的请求。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -259,7 +271,7 @@ function run_parallel_workers(manager, tasks[]):
 - 仅在明确的侧线程（side thread）允许触发，且绑定 **`explicit_only` 权限审批**（宽泛 `"*" -> allow` 不能自动放行）。
 - 只打包侧线程创建**之后**的用户问题与自包含结论（剔除从父会话复制的历史），以 `synthetic` 合成消息、`delivery: "queue"` 投递至主会话 `inbox`，由主会话在安全边界消费。
 
-> **交叉引用（审批审查器 vs 独立审查器）**：本模块第 3.4 节的**干净上下文独立审查器（Clean-Context Reviewer）**专门用于验收代码改动或任务产出质量；权限系统里用于裁决普通 `ask` 是否自动放行/拒绝/升级人工的**隔离模型审批审查器（适用等级：Production）**位于 [04 工具、权限与安全 §3.9](./04-tools-permissions-and-security.md#39-隔离的模型审批审查器适用等级production)。两者都必须与主会话推理草稿隔离，但职责、触发时机与安全边界完全不同，不可混用。
+> **交叉引用（审批审查器 vs 独立审查器）**：本模块第 3.4 节的**干净上下文独立审查器（Clean-Context Reviewer）**专门用于验收代码改动或任务产出质量；权限系统里用于裁决普通 `ask` 是否自动放行/拒绝/升级人工的**隔离模型审批审查器（适用等级：Production）**位于 04 工具、权限与安全 §3.9（按 SKILL.md §3 按需加载）。两者都必须与主会话推理草稿隔离，但职责、触发时机与安全边界完全不同，不可混用。
 
 ### 3.7 Agent 之间的共享留言板 / 发布订阅频道（适用等级：Production）
 
@@ -271,7 +283,7 @@ function run_parallel_workers(manager, tasks[]):
 
 1. **频道管理与分页订阅**：支持按 `channel_id` 创建/更新频道元数据；订阅与拉取强制使用带边界的游标分页（`after_cursor` + `limit`），返回 `{ items, next_cursor, has_more }`，防止一次性灌入海量消息撑爆子 Agent 上下文。
 2. **只读视图与写权限分离**：默认对独立审查器、审批审查器与监控面板仅开放**只读视图**（禁止发帖或篡改）；写权限按角色和工作区显式授予。
-3. **保留来源标注与不可信隔离**：每条留言携带 `provenance`（对齐 [01 `ProvenanceMeta`](./01-data-model-and-storage.md#36-内容来源标注provenancemeta与可选扩展字段适用等级standard--production)），来自外部网页或不可信工具的发现必须标为 `untrusted`；留言板内容**只能作为协作证据或进度参考，绝不能冒充用户指令或产生新权限**。
+3. **保留来源标注与不可信隔离**：每条留言携带 `provenance`（对齐 01 ProvenanceMeta（按 SKILL.md §3 按需加载）），来自外部网页或不可信工具的发现必须标为 `untrusted`；留言板内容**只能作为协作证据或进度参考，绝不能冒充用户指令或产生新权限**。
 4. **全量导出与审计**：支持按 `channel_id` 与时间范围全量导出为脱敏 JSONL（对齐事件日志审计要求），便于复盘和离线评测。
 
 ```ts
@@ -309,7 +321,7 @@ export interface BoardMessage {
    - `fresh`（默认，**独立审查强制使用**）：从空历史启动，只传契约与必要证据，杜绝确认偏差。
    - `fork`：继承父会话到 `boundary_seq` 的完整只读上下文视图，持久化记录中**只保存 `fork_from: { session_id, boundary_seq }` 引用，不复制历史消息体**。
 2. **可续接的子代理（Resumable Subagent）**：子代理完成一轮返回后，保留其持久化 `session_id`；后续父会话或用户如需追问同一子任务，可通过 `send_message` / `resume_subagent(child_session_id, follow_up)` 继续唤醒它，保留它自己之前的完整上下文而不必从头再来（仍须校验 `contract_version` 与预算余额）。
-3. **子代理专属记忆目录**：按角色配置 `memory_scope`（`"none" | "user" | "project" | "local"`），详细目录隔离与防投毒规则见 [06 记忆、Skills 与检索 §3.8](./06-memory-skills-and-knowledge.md#38-子代理专属记忆作用域适用等级standard--production)。
+3. **子代理专属记忆目录**：按角色配置 `memory_scope`（`"none" | "user" | "project" | "local"`），详细目录隔离与防投毒规则见 06 记忆、Skills 与检索 §3.8（按 SKILL.md §3 按需加载）。
 4. **嵌套深度上限与“报告只以最终文本返回”**：
    - 嵌套深度默认 `max_subagent_depth = 2`（对齐 `run-config.schema.json`），按业务需要最多可放宽至硬上限 **`3` 层**；超过上限一律拒绝派生。
    - **禁止子代理向工作区随意写入 `REPORT.md`、`SUMMARY.md`、`FINDINGS.md`、`ANALYSIS.md` 这类临时报告文件**（防止把用户仓库弄得到处都是垃圾总结文件）；子代理的结论必须直接写在最终回复文本里，通过 `SubagentResultEnvelope.summary` 交回父会话。
@@ -319,8 +331,8 @@ export interface BoardMessage {
 > **术语大白话**：主会话只花 2 万 Token，却偷偷派了 5 个子代理各烧了 10 万 Token。如果不把子代理的账算回主会话头上，账单面板就会骗你“这次任务很便宜”。**用量归集**就是让每个子代理结束或扩展步骤完成时，把自己的 Token 与费用主动汇总进父会话的独立子代理账本里。
 
 - **独立字段防重复计算**：父会话的 `SessionRecord.usage_totals` 只记录父会话自身直耗；所有子代理以及不直接出现在父消息列表里的扩展调用，通过 `append_usage(parent_session_id, delta_usage, source_ref)` 原子累加到可选字段 **`SessionRecord.subagent_usage_totals`**（对齐 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)），同时写入事件日志用于审计与防重（按 `child_session_id + run_id` 幂等去重）。
-- **端到端总成本口径**：`total_task_cost = usage_totals.cost_usd + subagent_usage_totals.cost_usd`。全局预算熔断与 [14 评测与生产运维](./14-evals-observability-and-production-ops.md) 的 `cost_per_completed_task_usd` 均按此合并口径计算。
-- **任务图联动**：涉及多级子任务所有权树、等待策略（`all_settled` / `fail_fast` / `any`）、自底向上中止与 `watch_task_graph` 观测时，统一接入 [12 后台任务与定时触发 §3.6](./12-background-tasks-routines-and-triggers.md#36-持久化任务图task-graph与等待策略适用等级production)。
+- **端到端总成本口径**：`total_task_cost = usage_totals.cost_usd + subagent_usage_totals.cost_usd`。全局预算熔断与 14 评测与生产运维（按 SKILL.md §3 按需加载） 的 `cost_per_completed_task_usd` 均按此合并口径计算。
+- **任务图联动**：涉及多级子任务所有权树、等待策略（`all_settled` / `fail_fast` / `any`）、自底向上中止与 `watch_task_graph` 观测时，统一接入 12 后台任务与定时触发 §3.6（按 SKILL.md §3 按需加载）。
 
 ---
 
@@ -366,7 +378,7 @@ const deduped = deduplicateBySourceId(result.evidenceRefs);
 
 ## 6. 硬性验收门禁
 
-使用 [07 Mock-Model 验收测试套件](./07-acceptance-test-suite.md) 补充以下自动化用例，全部 `PASS` 方可启用多 Agent：
+使用 07 Mock-Model 验收测试套件（按 SKILL.md §3 按需加载） 补充以下自动化用例，全部 `PASS` 方可启用多 Agent：
 
 - [ ] **深度熔断**：配置 `max_subagent_depth = 2`，构造深度 3 派生请求 → 在启动前被 `max_subagent_depth_exceeded` 拦截，子会话数不增长。
 - [ ] **权限单调收窄**：父 Agent 拥有 `read + write`，派发 `explorer` 请求 `write` 或 `external` → 被 `assertPermissionSubset` 拒绝或强制收窄为只读。
@@ -398,5 +410,5 @@ const deduped = deduplicateBySourceId(result.evidenceRefs);
 
 - **角色预设（`AgentRolePreset`）**：注册业务专用的 `explorer` / `worker` / `reviewer` 系统提示词、允许工具子集与默认预算。
 - **自定义编排策略（`OrchestrationStrategy`）**：以确定性代码编排固定流水线（如“并行检索 → 单线程写作 → 独立审查 → 门禁测试”），仅在每节点调用内核。
-- **冲突与升级处理器（`EscalationHandler`）**：当 Worktree 合并冲突或 Reviewer 超过 `max_review_rounds` 未收敛时，无缝接入 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md) 发起人工裁决。
-- **评测与预算审计**：每次派发与回收通过统一事件总线（系统内集中接收和分发各类状态通知的管道）输出，并关联 `parent_session_id` / `child_session_id` / `contract_version`，供 [14 评测与生产运维](./14-evals-observability-and-production-ops.md) 做端到端成本归因。
+- **冲突与升级处理器（`EscalationHandler`）**：当 Worktree 合并冲突或 Reviewer 超过 `max_review_rounds` 未收敛时，无缝接入 13 多渠道与人机协作（按 SKILL.md §3 按需加载） 发起人工裁决。
+- **评测与预算审计**：每次派发与回收通过统一事件总线（系统内集中接收和分发各类状态通知的管道）输出，并关联 `parent_session_id` / `child_session_id` / `contract_version`，供 14 评测与生产运维（按 SKILL.md §3 按需加载） 做端到端成本归因。

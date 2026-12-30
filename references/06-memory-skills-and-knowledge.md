@@ -1,9 +1,9 @@
 # 06. 记忆系统、渐进披露 Skills 与按需检索（Memory, Skills & Knowledge）
 
 > **模块定位**：管理跨会话长期记忆、防压缩丢失的工作计划文件、后台离线记忆归并（空闲时在后台把零碎笔记去重整理成规范条目）、符合开放规范的渐进披露 Skills（先只给目录、按需再加载正文的操作手册包）加载器，以及“本地搜索优先、超阈值才上混合 RAG”的按需检索体系。  
-> **前置依赖**：[01 数据模型与持久化存储](./01-data-model-and-storage.md)、[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)。  
+> **前置依赖**：01 数据模型与持久化存储（按 SKILL.md §3 按需加载）、03 上下文与压缩（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/memory-consolidation-prompt.md`](../assets/memory-consolidation-prompt.md)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
-> **关联模块**：[08 多 Agent 编排](./08-multi-agent-orchestration.md)、[09 MCP/插件/Hooks](./09-mcp-plugins-and-hooks.md)、[14 评测与可观测性](./14-evals-observability-and-production-ops.md)。
+> **关联模块**：08 多 Agent 编排（按 SKILL.md §3 按需加载）、09 MCP/插件/Hooks（按 SKILL.md §3 按需加载）、14 评测与可观测性（按 SKILL.md §3 按需加载）。
 
 > **术语速览**（首次阅读本模块时可快速对照）：
 > - **Token**：大模型计算文本长度和计费的基本单位，大致相当于一个英文词或 1–2 个汉字。
@@ -13,6 +13,18 @@
 > - **渐进披露（Progressive Disclosure）**：启动时只加载简短目录，真正需要某个 Skill 时才读正文和参考文件，省下大量上下文空间。
 > - **混合检索（BM25 + 向量 RAG + Rerank）**：先用关键词打分（BM25）和语义相似度（向量）分别召回候选片段，再用重排模型（Rerank）挑出最相关的几条交给模型回答（RAG，检索增强生成）。
 > - **乐观锁**：每条记录带一个版本号；写入前先核对版本号，发现别人已经改过了就报错拒绝，防止并发覆盖。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -305,7 +317,7 @@ export interface KnowledgeRetriever {
 
 > **术语大白话**：如果你专门养了一个“数据库巡检助手”子代理，它经常要记住“这张订单表每天凌晨 2 点会锁表”这类小窍门。这些经验放在主会话全局记忆里会吵到别的任务，不记下来下次又要重新踩坑——所以给每种角色的子代理一个自己独立的小笔记本，并分清“只跟我这个项目走”还是“跟着这个用户跨项目走”。
 
-与 [08 多 Agent 编排的子代理形态细分](./08-multi-agent-orchestration.md#38-子代理形态细分fork续接专属记忆与文本返回适用等级standard--production) 联动，子代理专属记忆目录按三档作用域物理隔离（对应 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 的可选字段 `SessionRecord.memory_scope`）：
+与 08 多 Agent 编排的子代理形态细分（按 SKILL.md §3 按需加载） 联动，子代理专属记忆目录按三档作用域物理隔离（对应 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 的可选字段 `SessionRecord.memory_scope`）：
 
 | `memory_scope` | 物理路径 | 适用场景 | 隔离与安全边界 |
 | --- | --- | --- | --- |
@@ -360,7 +372,7 @@ db.execute("DELETE FROM memories WHERE id = ?", [oldId]);
 4. **挂载工作计划文件机制**：分离运行时只读 `constraints.locked.md` 与模型可编辑 `plan.md`（压缩后自动重新注入锁定约束）。
 5. **实现离线记忆归并任务**：接入 [`../assets/memory-consolidation-prompt.md`](../assets/memory-consolidation-prompt.md)，落实每日限频、维护会话防递归、输入字符硬限（`4k/40k/200k`）、Phase 1 脱敏与 Phase 2 无网络无外发隔离整理子 Agent。
 6. **实现渐进披露 Skills 加载器**：实现 frontmatter 规范校验（`name` ≤ 64 正则、`description` ≤ 1024）、`realpath` 去重、碰撞诊断、安全相对路径校验、约 `1%` 窗口索引预算与 `snapshotHash` 审批绑定。
-7. **接入按需检索接口**：默认实现 `local_grep` 驱动（复用 [04 工具与权限](./04-tools-permissions-and-security.md)）；预留 `hybrid`（BM25 + 向量 + Rerank）可插拔接口，不强制默认部署向量数据库。
+7. **接入按需检索接口**：默认实现 `local_grep` 驱动（复用 04 工具与权限（按 SKILL.md §3 按需加载））；预留 `hybrid`（BM25 + 向量 + Rerank）可插拔接口，不强制默认部署向量数据库。
 
 ---
 
@@ -400,6 +412,6 @@ db.execute("DELETE FROM memories WHERE id = ?", [oldId]);
 
 1. **存储后端替换（`MemoryBackend`）**：可将默认文件系统后端无缝替换为 Postgres / SQLite / 对象存储（只要保持 `(tenantId, scope, subjectId)` 隔离、乐观锁与虚拟文件系统语义）。
 2. **自定义记忆提取与淘汰策略**：通过注入 `ConsolidationPolicy` 自定义执行周期（默认每天至多 1 次）、冷记忆衰减权重（`usageCount` + `lastUsedAt`）及自动提升规则白名单。
-3. **业务 Skills 包扩展**：在 `user / project / explicit` 目录投放符合 Agent Skills 开放规范的目录包（`SKILL.md` + `references/` + `scripts/`），内核零改动自动发现与渐进披露；可选支持“在当前上下文运行”或“分叉给独立子 Agent 运行”（见 [08 多 Agent 编排](./08-multi-agent-orchestration.md)）。
+3. **业务 Skills 包扩展**：在 `user / project / explicit` 目录投放符合 Agent Skills 开放规范的目录包（`SKILL.md` + `references/` + `scripts/`），内核零改动自动发现与渐进披露；可选支持“在当前上下文运行”或“分叉给独立子 Agent 运行”（见 08 多 Agent 编排（按 SKILL.md §3 按需加载））。
 4. **混合检索插件（`KnowledgeRetriever`）**：当语料超越本地 Grep 阈值时，注册 `hybrid`（BM25 + 向量 + Rerank）实现；强约束检索层必须执行 `tenantId`、`scope` 与双时态 `invalidAt` 前置过滤。
 5. **自定义工作计划校验器**：上层业务可在 `before_stop` 钩子（任务准备收尾前自动运行的检查逻辑）中检查 `plan.md` 是否全部 `[x]` 且每项附有验收证据，阻止模型提前收工。

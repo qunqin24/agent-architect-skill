@@ -1,9 +1,9 @@
 # 02. Agent 主循环与控制流（Agent Loop & Control Flow）
 
 > **模块定位**：通用 Agent（智能体）内核里唯一的“总调度心脏”，负责控制任务每一步怎么推进、限制费用和轮次预算、并在连续出错时自动刹车；不包含任何具体业务逻辑。  
-> **前置依赖**：[01 数据模型与持久化存储](./01-data-model-and-storage.md)。  
+> **前置依赖**：01 数据模型与持久化存储（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/run-config.schema.json`](../assets/run-config.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
-> **关联模块**：[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)、[05 模型适配与弱模型](./05-model-adapter-and-weak-models.md)、[13 多渠道与 HITL](./13-channels-hitl-and-ux-streaming.md)。
+> **关联模块**：03 上下文与压缩（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）、05 模型适配与弱模型（按 SKILL.md §3 按需加载）、13 多渠道与 HITL（按 SKILL.md §3 按需加载）。
 
 > **术语速览**（首次阅读本模块可先扫一眼）：
 > - **Token**：大模型计数和计费的最小文字片段（大约 1 个英文单词或半个到 1 个汉字）。
@@ -11,6 +11,18 @@
 > - **KV-Cache（键值缓存）**：大模型对相同开头内容的计算缓存；开头一字节不变，就能省钱又提速。
 > - **钩子（Hook）**：在关键步骤前后自动插入的检查或处理函数（如发请求前、准备结束前）。
 > - **写前认领 / 租约令牌（`fencing_token`）**：开工前先在数据库记下“我正在处理这个会话”的锁定记录，并配上递增编号，防止旧进程重启后覆盖新进程的数据。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -106,7 +118,7 @@ while (模型返回了工具调用) {
 ### 2.6 最后一轮软着陆与按参数并发分组
 
 - **最后一轮软着陆（Last-step wrap-up）**：当轮次到达上限（`lastStep: true`）时，不要直接抛异常让用户面对一片空白。
-  - 正确做法是**保持原有工具列表定义不变**，保住 KV-Cache 前缀缓存（开头字节不变就能复用计算结果，细节见 [03 上下文与压缩](./03-context-and-compaction.md)）。
+  - 正确做法是**保持原有工具列表定义不变**，保住 KV-Cache 前缀缓存（开头字节不变就能复用计算结果，细节见 03 上下文与压缩（按 SKILL.md §3 按需加载））。
   - 同时在提示词和执行层禁用除 `ends_turn`（收尾专用工具，对应 `tool-def.schema.json`）外的所有工具，并注入收尾提示：“这是最后一步，工具不会再运行，请总结已完成、未完成和下一步”。
 - **按单次参数动态分组并发**：不要仅凭工具名就静态决定能不能并发执行。若批内任一工具被标记为顺序执行则整批串行；更精细的做法是**按每次调用的具体参数**判断并发安全性，把一批工具调用切分成相邻的“安全并行组”与“不安全串行组”。
 - **推测执行边界**：实验性的推测执行（提前预跑可能用到的操作）只有在宿主显式允许、状态完全隔离且禁止高风险副作用时才允许开启。
@@ -256,7 +268,7 @@ stateDiagram-v2
 | **不可达网络（`unreachable`）** | `ENOTFOUND` / `EAI_AGAIN` / `ENETUNREACH` / `EHOSTUNREACH` / `ENETDOWN` | 是（长驻服务可扩展） | 通用模式按 `max_retries`；守护模式可配置长预算（参考 1 小时总预算 / 单次封顶 30 秒） |
 | **TLS 证书错误（`tls_error`）** | 证书过期、自签名、主机名不匹配 | **绝对禁止** | 0 次，立即失败上报（防止绕过安全告警） |
 | **认证/授权错误（`auth_error`）** | **仅认 HTTP `401 / 403` 状态码**（严禁靠报错正文里的 `"unauthorized"` 子串猜测） | 否 | 0 次，立即终止并提示刷新凭据 |
-| **上下文溢出（`context_overflow`）** | 非限流模式下匹配窗口超限错误码或文案 | **不直接重试** | 移交 [03 上下文与压缩](./03-context-and-compaction.md) 执行压缩或确定性兜底后重试（每轮限 1 次，且仅在尚未发出工具调用时） |
+| **上下文溢出（`context_overflow`）** | 非限流模式下匹配窗口超限错误码或文案 | **不直接重试** | 移交 03 上下文与压缩（按 SKILL.md §3 按需加载） 执行压缩或确定性兜底后重试（每轮限 1 次，且仅在尚未发出工具调用时） |
 | **内容过滤 / 账单耗尽 / 钩子拒绝** | `content_filter`、余额不足、策略硬拒绝 | 否 | 0 次，直接返回明确终止原因 |
 | **无效思考签名（`invalid_reasoning`）** | 部分模型返回“思考过程”时会附带加密签名；若路由漏传成空 `signature: ""` 会报错 | 自适应 1 次 | 标记该路由强制要求签名，剥离无签名思考块后重试 |
 | **工具业务错误 / 参数错误** | 未知工具、参数格式（Schema）校验失败、脚本非零退出 | **不重试** | 作为 `is_error=true` 的 `tool_result` 返回给模型自我修复，计入连败计数 |
@@ -530,7 +542,7 @@ for (const tc of resp.tool_calls) {
 
 ## 6. 硬性验收门禁
 
-使用模拟模型适配器（`MockModelAdapter`，用于自动化测试的假模型）自动运行，以下断言全部通过方可进入 [03 上下文与压缩](./03-context-and-compaction.md)：
+使用模拟模型适配器（`MockModelAdapter`，用于自动化测试的假模型）自动运行，以下断言全部通过方可进入 03 上下文与压缩（按 SKILL.md §3 按需加载）：
 
 - [ ] **截断拒执行断言**：Mock 返回 `finish_reason: "length"` 且携带 2 个语法合法的 `tool_calls` → 两个工具函数实际执行次数均等于 **0**，且每个 `call_id` 都收到 `is_error=true` 的错误结果。
 - [ ] **死循环双阈值断言**：连续返回键序不同但语义相同的 `(name, args)` → 第 3 次向模型注入软提醒且任务仍继续完成；第 5 次触发 `status == "loop_detected"` 并中止。连续 5 次不同参数工具报错同样触发熔断。
@@ -564,7 +576,7 @@ for (const tc of resp.tool_calls) {
 ## 8. 上层扩展接口
 
 1. **业务验收钩子（`before_stop`）**：无工具调用时触发，返回 `{ passed: boolean, feedback?: string }`；失败回传模型修正，超过 `max_verify_retries` 明确报 `failed("verification_failed")`。
-2. **模型适配插槽**（见 [05 模型适配与弱模型](./05-model-adapter-and-weak-models.md)）：主循环只依赖标准流式事件 `StreamEvent`、`finish_reason` 与 `usage`，不感知任何厂商私有协议。
-3. **动态工具并发判定**（见 [04 工具与权限](./04-tools-permissions-and-security.md)）：业务工具可实现 `is_concurrency_safe(args) -> boolean`，主循环按单次参数而非工具名静态分组。
-4. **生命周期钩子故障隔离**（见 [09 MCP、插件与 Hooks](./09-mcp-plugins-and-hooks.md)）：仅 `before_tool` 允许抛错拒绝本次调用；其余观测钩子（`on_event`、`after_tool`、`on_run_end`）必须异常隔离，严禁弄挂主循环。
-5. **独立子 Agent 与后台唤醒**（见 [08 多 Agent](./08-multi-agent-orchestration.md)、[12 后台任务](./12-background-tasks-routines-and-triggers.md)）：子 Agent 本质是启动一个新的 `session_id` 调用同一个 `run_session()`（强制限制嵌套调用层数与预算），完成后通过 `enqueue_inbox` 以 `source: "background_job"` 唤醒父会话。
+2. **模型适配插槽**（见 05 模型适配与弱模型（按 SKILL.md §3 按需加载））：主循环只依赖标准流式事件 `StreamEvent`、`finish_reason` 与 `usage`，不感知任何厂商私有协议。
+3. **动态工具并发判定**（见 04 工具与权限（按 SKILL.md §3 按需加载））：业务工具可实现 `is_concurrency_safe(args) -> boolean`，主循环按单次参数而非工具名静态分组。
+4. **生命周期钩子故障隔离**（见 09 MCP、插件与 Hooks（按 SKILL.md §3 按需加载））：仅 `before_tool` 允许抛错拒绝本次调用；其余观测钩子（`on_event`、`after_tool`、`on_run_end`）必须异常隔离，严禁弄挂主循环。
+5. **独立子 Agent 与后台唤醒**（见 08 多 Agent（按 SKILL.md §3 按需加载）、12 后台任务（按 SKILL.md §3 按需加载））：子 Agent 本质是启动一个新的 `session_id` 调用同一个 `run_session()`（强制限制嵌套调用层数与预算），完成后通过 `enqueue_inbox` 以 `source: "background_job"` 唤醒父会话。

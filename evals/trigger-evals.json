@@ -1,0 +1,156 @@
+{
+  "version": "1.0.0",
+  "description": "Trigger evaluation suite for the agent-architect Skill: verifies positive mode/tier routing, near-miss negative rejection, and Lite/Standard/Production tier boundary accuracy.",
+  "cases": [
+    {
+      "id": "TR-01",
+      "prompt": "帮我用 Python 从零搭一个本地个人 CLI 编程助手，只需要读/改本地文件、跑受控命令，要有基本的权限保护（拒绝覆盖显式 deny）和离线模拟测试，不用数据库和多 Agent。",
+      "language": "zh",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Lite",
+      "rationale": "从零构建本地个人 CLI Agent 内核，明确属于 New Build；仅需 02/04/07 最小核心与不可妥协的安全底线，不需要重型持久化或扩展模块，工程等级为 Lite。"
+    },
+    {
+      "id": "TR-02",
+      "prompt": "Build a customer-support AI agent from scratch for our internal team with persistent multi-turn sessions, context compaction, scoped per-user memory, weak-model fallback, and a deterministic mock-model test suite.",
+      "language": "en",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Standard",
+      "rationale": "Designing a full agent kernel (01-07) with persistence, compaction, memory, model adapter fallback, and mock acceptance tests triggers New Build at the Standard tier."
+    },
+    {
+      "id": "TR-03",
+      "prompt": "我们要做一个面向多租户商业客户、7x24 运行的自动化编程与运维 Agent 平台，需要多 Agent 独立工作目录并行改代码、隔离审批审查器、按任务意图授权、持久化任务图、子代理用量归集以及线上二元判定器校准。",
+      "language": "zh",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Production",
+      "rationale": "商业级多租户长期自治平台，明确覆盖完整 01-07 内核及多项 08/12/14 生产级扩展能力，属于 New Build + Production。"
+    },
+    {
+      "id": "TR-04",
+      "prompt": "Our existing agent kernel already passes the 01-07 baseline tests. Please extend it with lazy-loaded MCP tool discovery, schema drift detection, and fail-closed security guard hooks before tool execution—without refactoring the core loop.",
+      "language": "en",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "Extend Existing",
+      "expected_tier": "Standard",
+      "rationale": "Adding module 09 (MCP lazy loading, drift detection, fail-closed guard hooks) onto an existing verified 01-07 kernel is a textbook Extend Existing task at the Standard tier."
+    },
+    {
+      "id": "TR-05",
+      "prompt": "上线前请帮我只读审计一套现有商业多 Agent 系统的代码，重点排查是否违反全局不变量：显式 deny 能否被 allow 绕过、审批记录是否绑定参数哈希、凭据是否可能进入模型上下文、致命三要素是否隔离。不要改动任何代码文件。",
+      "language": "zh",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "Audit",
+      "expected_tier": "Production",
+      "rationale": "针对商用多 Agent 系统的只读不变量评审并明确禁止改代码，命中 Audit 模式；对象为商业多 Agent 架构，对应 Production 等级检查标准。"
+    },
+    {
+      "id": "TR-06",
+      "prompt": "In our team's deployed billing support agent, whenever the worker process crashes and restarts mid-tool-call, the customer gets charged twice. Help diagnose the earliest failing boundary and propose a minimal fix with a regression test.",
+      "language": "en",
+      "category": "positive",
+      "expected_trigger": true,
+      "expected_mode": "Debug",
+      "expected_tier": "Standard",
+      "rationale": "Duplicate side effects after crash/restart is a textbook single-module Debug symptom routed directly to module 01 (intent-before-action, ToolPart state machine, fencing token) on a Standard-tier persistent agent."
+    },
+    {
+      "id": "TR-07",
+      "prompt": "帮我写一个普通的 Skill 文件（SKILL.md），用来规定提交代码时的 commit message 格式、分支命名规范和 PR 检查清单，不涉及任何 Agent 运行时代码。",
+      "language": "zh",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "编写常规文本规范类 Skill 并不涉及构建、扩展、审计或调试 AI Agent 内核或底座能力，不应触发 agent-architect。"
+    },
+    {
+      "id": "TR-08",
+      "prompt": "Can you tweak this system prompt so our marketing copy helper sounds warmer, avoids jargon, and outputs three headline variations instead of five?",
+      "language": "en",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "Adjusting tone and output count in a single-turn system prompt is routine prompt editing with no agent loop, tool calling, state machine, or security architecture."
+    },
+    {
+      "id": "TR-09",
+      "prompt": "我想调一次大模型 HTTP 接口做一个极简 FAQ 问答小网页：用户发一句话，后端把固定说明文字和问题转发给模型再返回回答，没有工具调用、没有多轮记忆、也没有执行循环。",
+      "language": "zh",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "无工具、无循环、无状态管理的单次 API 转发式 FAQ 包装器不属于 AI Agent 内核或扩展，属于典型近邻误触发负例。"
+    },
+    {
+      "id": "TR-10",
+      "prompt": "Create a standard CRUD web application with a REST backend, relational database tables, authentication middleware, and a dashboard UI to manage warehouse inventory items.",
+      "language": "en",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "A conventional CRUD web application involves no LLM loop, agent state model, tool permissions, or compaction requirements."
+    },
+    {
+      "id": "TR-11",
+      "prompt": "请帮我把这份 20 页的 PDF 产品说明书总结成 5 条核心要点，并列出里面的关键参数对比表。",
+      "language": "zh",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "一次性总结 PDF 文档属于普通内容处理请求，不是构建、扩展、审计或调试 Agent 架构。"
+    },
+    {
+      "id": "TR-12",
+      "prompt": "How do I install and configure a third-party MCP server in my local client settings JSON as an end user so I can query my calendar?",
+      "language": "en",
+      "category": "negative_near_miss",
+      "expected_trigger": false,
+      "expected_mode": null,
+      "expected_tier": null,
+      "rationale": "End-user installation and JSON config setup of an existing MCP server is consumer configuration, not engineering an agent's MCP runtime, lazy-loading layer, drift detection, or permission bridge."
+    },
+    {
+      "id": "TR-13",
+      "prompt": "我是个人开发者，只想在本地快速做个原型脚本：读当前目录源码、帮我改文件、跑单测，状态放内存或单个本地文件即可，不要接数据库、不要做多用户记忆、也不要多 Agent 和定时任务，但安全红线不能少。",
+      "language": "zh",
+      "category": "tier_boundary",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Lite",
+      "rationale": "边界用例（Lite vs Standard）：明确为单人本地原型、无重型持久化和扩展需求，必须选中 Lite（仅 02/04/07 核心 + 安全底线），禁止过度工程化为 Standard 或 Production。"
+    },
+    {
+      "id": "TR-14",
+      "prompt": "Build an internal customer-support agent for about 50 company staff. It needs durable multi-turn sessions, context compaction, isolated per-user memory, and one multi-channel streaming adapter for web chat—but no 7x24 autonomous scheduling, no multi-agent worktree orchestration, and no isolated approval reviewer.",
+      "language": "en",
+      "category": "tier_boundary",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Standard",
+      "rationale": "Boundary case (Standard vs Lite/Production): goes beyond Lite because it requires full 01-07 kernel durability, compaction, and memory, yet explicitly excludes Production-only multi-agent/autonomous/reviewer subsystems; must select Standard with only the 1 requested extension (module 13)."
+    },
+    {
+      "id": "TR-15",
+      "prompt": "请为我们即将商业化上线的多租户 SaaS 编程 Agent 平台从零搭建底座：要求完整持久化内核、隔离审批审查器、按任务意图签发通行证、多 Agent 并行工作目录与共享留言板、持久化任务图、子代理用量归集以及线上回归评测门禁。",
+      "language": "zh",
+      "category": "tier_boundary",
+      "expected_trigger": true,
+      "expected_mode": "New Build",
+      "expected_tier": "Production",
+      "rationale": "边界用例（Production vs Standard）：商业化多租户且明确依赖多个仅 Production 等级启用的安全/编排/调度/评测能力，必须判定为 Production，不能降级为 Standard。"
+    }
+  ]
+}

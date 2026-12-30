@@ -1,9 +1,9 @@
 # 10. 检查点、回滚与会话分叉（Checkpoints, Undo & Branching）
 
 > **模块定位**：在不污染用户工作区与版本控制历史的前提下，提供「对话状态 + 工作区文件」双轨原子回滚（对话和文件要么一起回退成功，要么都不变）、无损会话分叉（复用前缀缓存）与确定性时间旅行回放调试能力（可一模一样地复现历史执行）。  
-> **前置依赖**：[01 数据模型与存储](./01-data-model-and-storage.md)、[02 主循环与控制流](./02-agent-loop-and-control-flow.md)、[04 工具与权限](./04-tools-permissions-and-security.md)。  
+> **前置依赖**：01 数据模型与存储（按 SKILL.md §3 按需加载）、02 主循环与控制流（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）。  
 > **对齐契约**：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
-> **关联模块**：[03 上下文与压缩](./03-context-and-compaction.md)、[07 验收测试集](./07-acceptance-test-suite.md)、[08 多 Agent 编排](./08-multi-agent-orchestration.md)、[12 后台任务](./12-background-tasks-routines-and-triggers.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)。
+> **关联模块**：03 上下文与压缩（按 SKILL.md §3 按需加载）、07 验收测试集（按 SKILL.md §3 按需加载）、08 多 Agent 编排（按 SKILL.md §3 按需加载）、12 后台任务（按 SKILL.md §3 按需加载）、14 评测与运维（按 SKILL.md §3 按需加载）。
 
 > **核心术语速查**：
 > - **Shadow Git（影子 Git 仓库）**：单独存放在系统数据目录里的隐藏 Git 仓库，只借用 Git 的去重、对比和还原能力，完全不碰用户项目里的 `.git`。
@@ -12,6 +12,18 @@
 > - **CoW（写时复制，Copy-on-Write）**：文件系统级的“秒拍快照”能力；没改过的文件和原文件共享同一份磁盘空间，既快又省盘。
 > - **Append-only（只追加不删改）**：新记录永远往末尾写，历史记录从不物理删除；“撤销”只是把当前看到的游标往前挪，方便审计和后悔。
 > - **租约（Lease）**：某会话在一段时间内临时持有的写入许可，切换分支或回滚后必须重新确认。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -349,7 +361,7 @@ export interface ForkResult {
 
 1. **切点对齐**：如果 `forkAtSeq` 正好落在 `assistant(tool_calls)` 和它的 `tool_result` 中间，必须强制退回到该轮 `assistant` 之前（或向后补齐到最后一个 `tool_result`），**绝不制造没有配对的孤立工具调用**。
 2. **只读前缀引用**：新会话通过 `fork_session_id + fork_boundary` 引用父会话的只读消息前缀和 `ToolState.fork(copiedSeq)` 切片；新内容只追加到新 `session_id` 自己的序列里。
-3. **写隔离选项**：如果新分支要修改代码，建议配合 `cow_worktree`（例如 `git worktree`，让同一个仓库检出多个独立目录，详见 [08 多 Agent 编排](./08-multi-agent-orchestration.md)），或基于 `forkAtSeq` 快照恢复到隔离目录，避免多分支互相踩踏工作区。
+3. **写隔离选项**：如果新分支要修改代码，建议配合 `cow_worktree`（例如 `git worktree`，让同一个仓库检出多个独立目录，详见 08 多 Agent 编排（按 SKILL.md §3 按需加载）），或基于 `forkAtSeq` 快照恢复到隔离目录，避免多分支互相踩踏工作区。
 4. **不可逆副作用继承**：父分支在 `seq <= forkAtSeq` 已经发生的 `ExternalEffectRecord` 对子分支同样可见（只读引用）；子分支在 `seq > forkAtSeq` 新产生的副作用只归属子分支。
 5. **权限与租约重置**：新分支不得继承父分支的临时一次性审批或活跃写入租约，必须重新走权限判定。
 
@@ -455,14 +467,14 @@ session_store.append_synthetic(fork_res.newSessionId, "<system-reminder>已从�
 
 ## 5. 分步施工指南
 
-1. **定义核心契约与存储表**：按 `3.1` 与 `3.3` 新增 `snapshot_records`、`staged_reverts`、`external_effect_ledger` 三张表（以及对应的 JSONL 事件类型），与 [01 数据模型](./01-data-model-and-storage.md) 的 `(session_id, seq)` 外键对齐。
+1. **定义核心契约与存储表**：按 `3.1` 与 `3.3` 新增 `snapshot_records`、`staged_reverts`、`external_effect_ledger` 三张表（以及对应的 JSONL 事件类型），与 01 数据模型（按 SKILL.md §3 按需加载） 的 `(session_id, seq)` 外键对齐。
 2. **实现 `ShadowGitSnapshotBackend`**：
    - 仓路径设为 `<global.data>/snapshot/<project.id>/<sha256(realpath(worktree))>`。
    - 实现 `tooBroad` 检查、`objectFormat` 校验、`DEFAULT_EXCLUDE_GLOBS`、`maxUntrackedFileBytes = 2 MiB`。
    - 实现 `capture`、`diff`、`restore(onlyPaths)`、`gc(pinnedIds)`，在 `restore` 前强制调用路径逃逸校验。
    - 预留 `CoW`（APFS / Btrfs / ZFS）和 `private_git_ref` 接口，默认启用 `shadow_git`。
-3. **接入异步快照触发器**：修改 [02 主循环与控制流](./02-agent-loop-and-control-flow.md)，在模型流式请求启动前异步启动 `turn_start` 快照，在本地工具执行前 `join()`；在 `write` / `destructive` 工具执行前可选捕获 `pre_write_tool` 快照；取消时干净丢弃未完成快照。
-4. **实现 `ExternalEffectLedger`**：在 [04 工具与权限](./04-tools-permissions-and-security.md) 的执行管道中，凡 `risk_level == "external"` 或显式标记 `has_side_effect = true` 的工具，写前记录意图，完成后更新为 `committed` 或 `unknown_outcome`。
+3. **接入异步快照触发器**：修改 02 主循环与控制流（按 SKILL.md §3 按需加载），在模型流式请求启动前异步启动 `turn_start` 快照，在本地工具执行前 `join()`；在 `write` / `destructive` 工具执行前可选捕获 `pre_write_tool` 快照；取消时干净丢弃未完成快照。
+4. **实现 `ExternalEffectLedger`**：在 04 工具与权限（按 SKILL.md §3 按需加载） 的执行管道中，凡 `risk_level == "external"` 或显式标记 `has_side_effect = true` 的工具，写前记录意图，完成后更新为 `committed` 或 `unknown_outcome`。
 5. **实现两阶段 `stage / clear / commit` 回滚服务**：按 `3.3` 伪代码实现，确保 `commit` 时移动分支游标、调用 `ToolState.rewind`、作废下游测试结论/摘要/审批，并追加不可逆副作用提醒。
 6. **实现 `fork_session` 与只读前缀共享**：对齐安全切点（永不拆散 `tool_call` / `tool_result`），复制 `ToolState` 基线，强制设置 `needsPermissionReconfirm = true`，可选挂载 `git worktree`。
 7. **实现 `ReplayCassette` 录制器与回放器**：支持脱敏录制、确定性时钟，以及 `strict_replay` / `hybrid_debug` / `dry_run_audit` 三种模式。
@@ -506,5 +518,5 @@ session_store.append_synthetic(fork_res.newSessionId, "<system-reminder>已从�
 - **`SnapshotBackendRegistry.register(backend)`**：注册定制快照后端（如云端容器块存储快照、APFS / Btrfs / ZFS 原生实现或对象存储增量包），按 `isAvailable(worktree)` 自动择优。
 - **`SideEffectClassifier(toolDef, args) -> { reversible: boolean; idempotencyKey?; compensationHint? }`**：业务层声明各业务工具的可逆性与幂等键规则，内核自动维护 `ExternalEffectLedger`。
 - **`ArtifactDependencyHook.onRevert(sessionId, fromSeq)`**：上层知识库、构建缓存、测试报告系统订阅回滚事件，收到 `revert.committed` 后清理各自派生的失效状态。
-- **`ForkWorkspaceStrategy`**：为分叉会话挂载不同隔离策略（只读共享、`git worktree`、临时容器克隆），无缝对接 [08 多 Agent 编排](./08-multi-agent-orchestration.md)。
-- **`ReplayAssertionRunner`**：挂载在 [07 验收测试集](./07-acceptance-test-suite.md) 与 [14 评测与运维](./14-evals-observability-and-production-ops.md) 上，把线上脱敏的 `ReplayCassette` 批量转化为离线确定性回归套件。
+- **`ForkWorkspaceStrategy`**：为分叉会话挂载不同隔离策略（只读共享、`git worktree`、临时容器克隆），无缝对接 08 多 Agent 编排（按 SKILL.md §3 按需加载）。
+- **`ReplayAssertionRunner`**：挂载在 07 验收测试集（按 SKILL.md §3 按需加载） 与 14 评测与运维（按 SKILL.md §3 按需加载） 上，把线上脱敏的 `ReplayCassette` 批量转化为离线确定性回归套件。

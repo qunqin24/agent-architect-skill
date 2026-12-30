@@ -1,6 +1,6 @@
 # 13. 多渠道网关、人机协作（HITL）与流式 UX（Channels, HITL & UX Streaming）
 
-> 前置依赖：[01 数据模型与存储](./01-data-model-and-storage.md)、[02 主循环与控制流](./02-agent-loop-and-control-flow.md)、[04 工具、权限与安全](./04-tools-permissions-and-security.md)。  
+> 前置依赖：01 数据模型与存储（按 SKILL.md §3 按需加载）、02 主循环与控制流（按 SKILL.md §3 按需加载）、04 工具、权限与安全（按 SKILL.md §3 按需加载）。  
 > 关联资产：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/permission-rule.schema.json`](../assets/permission-rule.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
 > 核心边界：**内核不感知任何具体前端或即时通讯平台**；所有渠道通过统一 `ChannelAdapter`（渠道适配器接口，负责把不同平台的协议翻译成内核统一格式）接入，所有敏感凭据绕过大语言模型（LLM）直通安全凭据库（Vault，专门加密存放密钥与密码的保险库）。  
 > **核心术语速查**：
@@ -12,6 +12,18 @@
 > - **背压（Backpressure）**：客户端网速慢、读数据跟不上时，服务端限制缓存上限并保护自己不被撑爆的机制。
 > - **SSE / WebSocket**：两种网页实时推送技术；前者由服务端单向持续推送，后者支持双向长连接。
 > - **OpenTelemetry（简称 OTel）**：通用的全链路追踪与监控标准。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -56,7 +68,7 @@
 
 ### 2.2 核心权衡
 
-- **阻塞等待 vs 会话持久化挂起**：终端 CLI 可以本地挂起等待键盘输入；但生产环境的 Web、即时通讯或无服务架构（Serverless）**绝不能**用长连接线程阻塞等待人工审批，必须把 `awaiting_approval` 持久化到 [01 存储](./01-data-model-and-storage.md) 并释放计算资源，审批回调到达后再以新认领（claim，标记任务归谁处理）唤醒续跑。
+- **阻塞等待 vs 会话持久化挂起**：终端 CLI 可以本地挂起等待键盘输入；但生产环境的 Web、即时通讯或无服务架构（Serverless）**绝不能**用长连接线程阻塞等待人工审批，必须把 `awaiting_approval` 持久化到 01 存储（按 SKILL.md §3 按需加载） 并释放计算资源，审批回调到达后再以新认领（claim，标记任务归谁处理）唤醒续跑。
 - **实时性 vs 吞吐成本**：纯文本流可按 `100ms` 合批降低 IO（首包零延迟）；但状态跃迁事件（`tool.approval_requested`、`secret.requested`、`run.paused`、`run.completed`）**必须绕过批处理立即落盘并推送**。
 - **脱敏输入 vs 用户体验**：让用户在普通聊天框贴密钥最省事但风险最高；最优解是“掩码安全输入槽位（Masked Secret Input）+ 直通安全凭据库（Vault）或沙箱临时环境变量”，LLM 全程只收到凭据引用编号 `secret_ref` 和 `status: "provided"`。
 
@@ -441,4 +453,4 @@ Client -> TLS 直传安全凭据库，EventLog 与 LLM 只记录 secret_ref="sec
 2. **自定义审批策略与路由器（`ApprovalRouter`）**：按 `risk_level`、金额或 `tenant_id` 将审批卡片路由至指定审批人、值班群或多级会签队列（不影响内核原子核销逻辑）。
 3. **自定义脱敏检测器（`SecretRedactor`）**：在入站网关与日志出口注册行业专属敏感正则或校验器（如病历号、身份证号、内部合同编号）。
 4. **自定义交互渲染器**：为 Web/Desktop 注册业务专属 `structured_form` 渲染组件或 Diff 对比视图，只消费标准 `ApprovalCard` / `AskUserQuestion` JSON 协议。
-5. **晨间摘要投递接入**：订阅 [12 后台任务与例程](./12-background-tasks-routines-and-triggers.md) 的 `digest_queue`，在静默时段结束后通过 `ChannelAdapter` 批量推送合并报告。
+5. **晨间摘要投递接入**：订阅 12 后台任务与例程（按 SKILL.md §3 按需加载） 的 `digest_queue`，在静默时段结束后通过 `ChannelAdapter` 批量推送合并报告。

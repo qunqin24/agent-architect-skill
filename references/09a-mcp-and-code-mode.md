@@ -1,9 +1,20 @@
-# 09. MCP 协议、插件 SDK 与 Hooks 生命周期（MCP, Plugins & Hooks）
+# 09a. MCP 协议与受限代码编排模式（MCP & Code Mode）
 
-> **模块定位**：在不撑爆上下文、不破坏前缀缓存、不拖垮主循环的前提下，安全接入外部 MCP 工具服务、第三方插件与生命周期钩子 / 事件总线。  
-> **前置依赖**：[01 数据模型与持久化](./01-data-model-and-storage.md)、[02 Agent 主循环](./02-agent-loop-and-control-flow.md)、[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)。  
+> **模块定位**：在不撑爆上下文、不破坏前缀缓存、不拖垮主循环的前提下，安全接入外部 MCP 工具服务，并在批量多步任务中启用受限代码编排模式（Code Mode）压缩往返次数。  
+> **前置依赖**：模块 01（数据模型与持久化）、模块 02（Agent 主循环）、模块 03（上下文与压缩）、模块 04（工具与权限）（均按 SKILL.md §3 导航表按需加载）。  
 > **对齐契约**：[`../assets/tool-def.schema.json`](../assets/tool-def.schema.json)、[`../assets/permission-rule.schema.json`](../assets/permission-rule.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
-> **关联模块**：[05 模型适配与弱模型](./05-model-adapter-and-weak-models.md)、[06 记忆与 Skills](./06-memory-skills-and-knowledge.md)、[13 多渠道与 HITL](./13-channels-hitl-and-ux-streaming.md)。
+> **关联模块**：模块 05（模型适配与弱模型）、模块 06（记忆与 Skills）、模块 09b（插件 SDK 与 Hooks 生命周期）、模块 12（后台任务与触发器）、模块 13（多渠道与 HITL）（均按 SKILL.md §3 导航表按需加载）。
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 > **核心术语速查**：
 > - **MCP（Model Context Protocol，模型上下文协议）**：给 Agent 接入外部工具服务的通用标准接口，可以理解为 AI 时代的“USB 接口”。
@@ -14,37 +25,32 @@
 > - **纯数据边界（Pure-Data Boundary）**：脚本与宿主之间传递的入参和返回值只能是纯 JSON 类数据（对象、数组、字符串、有限数字、布尔、`null`），禁止传递对象引用、异步句柄或大文件本体。
 > - **宿主（Host）**：运行大模型主循环、管理权限和沙箱、并把工具挂进脚本环境的外围内核程序。
 > - **三重硬预算**：由宿主决定的单次 `execute` 强制上限——总耗时（`timeoutMs`）、子工具调用总次数（`maxToolCalls`）、最终返回结果总字节数（`maxOutputBytes`）。
-> - **Hooks（生命周期钩子）**：主流程在关键节点预留的“插口”，允许外部逻辑在这些时刻检查、拦截或记录信息。
-> - **EventBus（事件总线）**：系统内部的“广播站”，核心流程往外广播事件，日志、监控或界面按需订阅。
 > - **Token**：大模型计数和计费的基本文本单位，粗略对应一个英文单词或一两个汉字。
 
 ---
 
 ## 1. 解决的核心问题
 
-把 Agent 内核开放给外部 MCP 服务、第三方插件和业务钩子后，线上很快会出现六类典型故障：
+把 Agent 内核开放给外部 MCP 工具服务并承接多步批处理任务后，线上很快会出现四类典型故障（插件异常隔离、未信任工作区门禁与生命周期钩子见模块 09b，需要时按 SKILL.md §3 导航表按需加载）：
 
 1. **全量工具定义撑爆上下文和缓存**：接入几个 MCP 服务动辄带来 50–150 个工具。例如，某常见代码托管平台的 MCP 服务仅 35 个工具定义就占用约 **26K tokens**。全部塞进请求头既浪费费用、分散模型注意力，每次增删或重连工具还会让后面的历史对话缓存整段失效。
 2. **单个服务故障拖垮整个会话**：只要有一个远端 MCP 进程启动卡死、授权刷新超时，或者返回了损坏的 JSON，如果没有分层超时、退避重试和降级隔离，整个 Agent 都会跟着僵死或陷入无限重试。
 3. **工具重名与定义悄悄漂移**：两个 MCP 服务可能都叫 `search` 或 `list_issues`；服务名里带非法字符或超过 64 个字符，会让模型接口直接报 400 错误。更危险的是，第三方服务可能偷偷改掉工具描述或参数 Schema，诱骗模型绕过用户审批。
-4. **监控或日志钩子误杀主流程**：一个负责埋点、记日志或推送界面的插件，只要抛出一个未捕获的异常，或者卡顿 30 秒，就能把用户原本正常的任务流直接打断。
-5. **陌生工作区自动执行恶意代码**：用户刚打开一个不信任的代码仓库，系统就自动加载并运行仓库里自带的钩子脚本和本地 MCP 配置，等于零点击远程代码执行。
-6. **批量查询与多步编排引发“往返风暴”**：哪怕已经做了工具懒加载，遇到“从 3 个外部服务查出 50 条记录，过滤出符合条件的 12 条，再并发拉取详情并汇总”这类任务时，传统逐个工具调用仍要来回跑十几轮，还把几十 KB 原始 JSON 全灌进上下文，既慢又贵又挤乱模型注意力。
+4. **批量查询与多步编排引发“往返风暴”**：哪怕已经做了工具懒加载，遇到“从 3 个外部服务查出 50 条记录，过滤出符合条件的 12 条，再并发拉取详情并汇总”这类任务时，传统逐个工具调用仍要来回跑十几轮，还把几十 KB 原始 JSON 全灌进上下文，既慢又贵又挤乱模型注意力。
 
-**举个例子**：小明给编程助手接了 4 个外部工具服务（代码库、文档、工单、监控），共 120 个工具。一开新对话，还没说话，系统就把 120 份厚说明书全塞给模型，白白烧掉一大截预算；代码库和文档服务里又都叫 `search`，导致模型频频调错；工单服务今天宕机，助手启动时一直转圈进不去；好不容易连上，同事写的日志插件又因网络抖动报错，直接中断了小明正在改代码的任务。更糟的是，小明刚拉下一个陌生代码仓库，里面自带的脚本就差点自动执行。后来小明还遇到一个日常需求：“从工单、文档和监控这 3 个服务查出 50 条记录，过滤出符合条件的 12 条高优异常，再并发拉取详情汇总成 5 条结论。”用传统逐个调用，助手来回跑了十几轮、塞满几十 KB 原始 JSON 才算完。本模块就是为了同时挡住这六类事故。
+**举个例子**：小明给编程助手接了 4 个外部工具服务（代码库、文档、工单、监控），共 120 个工具。一开新对话，还没说话，系统就把 120 份厚说明书全塞给模型，白白烧掉一大截预算；代码库和文档服务里又都叫 `search`，导致模型频频调错；工单服务今天宕机，助手启动时一直转圈进不去。后来小明还遇到一个日常需求：“从工单、文档和监控这 3 个服务查出 50 条记录，过滤出符合条件的 12 条高优异常，再并发拉取详情汇总成 5 条结论。”用传统逐个调用，助手来回跑了十几轮、塞满几十 KB 原始 JSON 才算完。本模块就是为了同时挡住这四类事故。
 
-**何时必须读本模块**：需要接入 MCP（`stdio` 本地进程 / `Streamable HTTP` 流式 HTTP / `SSE` 服务器推送事件流）、构建插件与扩展系统、启用**受限代码编排模式（Code Mode）**以压缩多步批处理往返，或向业务层开放 `before_turn` / `before_model` / `before_tool` / `after_tool` / `before_stop` / `on_compaction` / `on_event` 钩子时。
+**何时必须读本模块**：需要接入 MCP（`stdio` 本地进程 / `Streamable HTTP` 流式 HTTP / `SSE` 服务器推送事件流）、实现动态/延迟工具发现与轻量占位加载（保护 KV-Cache 前缀），或启用**受限代码编排模式（Code Mode）**以压缩多步批处理往返时。
 
 ---
 
 ## 2. 为什么这么设计
 
-**回到小明的场景**，本模块用五招逐一化解：
+**回到小明的场景**，本模块用四招逐一化解：
 - 助手启动时只给模型一张极简“工具目录”（核心工具 + 一个搜索元工具 + 每个服务一行摘要）；真正需要查工单时，才按需展开那一个工具的完整说明书（**延迟占位加载**，既省 Token 又保住前缀缓存）。
 - 遇到“从 3 个外部服务查出 50 条记录，过滤出符合条件的 12 条，再并发拉取详情并汇总”的批量任务时，只暴露一个 `execute` 工具，让模型写一小段在受限沙箱里运行的编排代码，一次往返就地完成过滤聚合，只把 5 条结论带回上下文（**受限代码编排模式 / Code Mode**）。
 - 工单服务连不上时，单独标成“暂不可用”，代码库和文档工具照常运行（**单服故障降级**）。
-- 日志统计插件报错时，只记录一条告警并把它隔离，绝不打断小明手头修改代码的任务（**观测钩子故障隔离**）。
-- 外部工具的名称统一加服务前缀防撞名；工具说明一旦被偷偷改动，旧审批立即作废并重新弹窗确认；陌生仓库在用户确认信任前，不运行里面的任何脚本（**命名隔离 + 防漂移 + 信任门禁**）。
+- 外部工具的名称统一加服务前缀防撞名；工具说明一旦被偷偷改动，旧审批立即作废并重新弹窗确认（**命名隔离 + 防漂移**）。
 
 ### 2.1 延迟与轻量占位加载（保护 KV-Cache 前缀）
 
@@ -71,15 +77,9 @@
 - **发现绝不自动赋权**：发现新工具、动态生成代码或推断出 Schema，**都不能自动授予执行权限**。宿主必须维护可信能力清单，给工具描述打来源标记，并在环境漂移时让旧绑定失效。
 - **审批绑定快照防漂移**：用户的审批结果必须绑定内容快照、主体、目标、作用范围和策略版本；一旦工具 Schema 或描述发生改变，旧审批立即失效，强制重新确认。
 
-### 2.3 Hooks 故障隔离与工作区信任
+> **工作区信任说明**：对于项目本地的 `stdio` MCP 服务，在用户明确确认信任当前工作区之前禁止加载执行，完整门禁规范见模块 09b（需要时按 SKILL.md §3 导航表按需加载）。
 
-生命周期钩子既要足够灵活，又不能破坏内核稳定性：
-
-- **强类型约束故障边界**：所有插件钩子绑定到统一的资源作用域（`Scope`，插件卸载时按 **LIFO** 后进先出顺序自动清理释放）。在类型层面强制规定：只有 `before_tool`（工具执行前）允许返回错误并拒绝调用，其余观测类钩子（如日志、压缩通知）的错误类型全部设为 `never`，从根本上杜绝观测插件弄挂主循环。
-- **标准生命周期与外部隔离**：完整设计可覆盖 12 类生命周期事件，其中结束前检查（`before_stop`）支持验收拦截。内核收敛出 7 个核心钩子（`before_turn`、`before_model`、`before_tool`、`after_tool`、`before_stop`、`on_compaction`、`on_event`），并支持把用户自定义的文件钩子放进独立子进程里运行，与主进程隔离。
-- **未信任工作区默认全禁用**：在用户明确确认信任当前目录之前，**禁止加载并执行该工作区里的任何 Hooks、可执行插件、项目级扩展与本地 `stdio` MCP，且不得初始化相关敏感子系统**。
-
-### 2.4 受限代码编排模式（Code Mode）设计权衡
+### 2.3 受限代码编排模式（Code Mode）设计权衡
 
 懒加载解决了“启动时工具说明书太多”的问题，但没解决“执行时多步数据搬运太多”的问题。再看小明的批量场景：**从 3 个外部服务查出 50 条记录，过滤出符合条件的 12 条，再并发拉取详情并汇总**。
 
@@ -115,7 +115,7 @@
 - **仅删几个全局函数不是隔离**：在普通脚本宿主里删掉 `fs`、`fetch`、`process` 后，恶意或跑偏的脚本仍可能顺着原型链、构造函数、错误堆栈、属性劫持（`Proxy`/getter）或动态导入爬回宿主权限。真正的**纯受限解释器 / 隔离沙箱（Confined Runtime）**必须运行在独立无操作系统绑定的引擎实例或轻量隔离沙箱中，默认**无直接网络、无文件系统、无 `eval`、无动态导入、无原生进程与环境变量访问**，唯一能与外界沟通的通道是宿主显式挂载的工具树（host-supplied tool tree）。**宿主若无法提供真正的隔离，必须强制禁用 Code Mode（默认失败关闭）。**
 - **按预算轮询分配目录，防止大服务挤爆上下文**：如果服务 A 有 80 个工具、服务 B 和 C 各有 5 个，按顺序截断就会让 A 占满全部额度，模型以为根本没有 B 和 C。采用**轮询分配（Round-Robin）**：每一轮给每个命名空间各分 1 条，直到用完目录字节/条目预算；放不下的签名通过内置 `search` 按路径精确发现，**严禁模型猜测未确认的工具路径**。
 - **纯数据边界 + 大附件宿主外挂**：任何运行时对象引用、异步句柄（Promise）、函数或二进制附件本体都不允许跨过脚本与宿主边界，必须先校验为纯 JSON 类数据。大文件或二进制附件留在宿主侧落盘收集，只向脚本传递安全的引用句柄与摘要预览。
-- **权限 100% 穿透 + 三重硬预算 + 副作用不重放**：脚本只是编排胶水，绝不是免死金牌。脚本里每一次子工具调用都必须像原生调用一样完整穿透 Schema 校验、`PermissionGuard`（`deny > ask > allow` 与审批哈希绑定）、`before_tool` / `after_tool` Hooks 以及 [01 数据模型与持久化](./01-data-model-and-storage.md) 的写前意图持久化。同时施加 `timeoutMs`、`maxToolCalls`、`maxOutputBytes` 三重硬预算；与 [12 后台任务](./12-background-tasks-routines-and-triggers.md) 一致，Code Mode 超时时**直接硬终止**，绝不自动转后台继续跑。遇到人工审批（`ask`）暂停时，已完成副作用必须入账，**恢复时严禁从头重放整个脚本**。
+- **权限 100% 穿透 + 三重硬预算 + 副作用不重放**：脚本只是编排胶水，绝不是免死金牌。脚本里每一次子工具调用都必须像原生调用一样完整穿透 Schema 校验、`PermissionGuard`（`deny > ask > allow` 与审批哈希绑定）、`before_tool` / `after_tool` Hooks（详见模块 09b，需要时按 SKILL.md §3 导航表按需加载）以及模块 01（数据模型与持久化，需要时按 SKILL.md §3 导航表按需加载）的写前意图持久化。同时施加 `timeoutMs`、`maxToolCalls`、`maxOutputBytes` 三重硬预算；与模块 12（后台任务，需要时按 SKILL.md §3 导航表按需加载）一致，Code Mode 超时时**直接硬终止**，绝不自动转后台继续跑。遇到人工审批（`ask`）暂停时，已完成副作用必须入账，**恢复时严禁从头重放整个脚本**。
 - **弱模型无缝降级与缓存保护**：按服务或按模型档位配置 `code_mode: false`，让不擅长写代码的轻量小模型或敏感/交互型服务平滑回退到“按需懒加载原生工具调用”，不影响主循环；会话中途切换时只追加末尾说明消息、绝不修改头部冻结的 `tools[]` 数组，守住 KV-Cache 前缀。
 
 ---
@@ -243,6 +243,11 @@ async function connectWithLinkedOAuth(spec: McpServerSpec, oauth: OAuthStore): P
 4. **缓存更新门槛**：断线重连、冷启动退避与 30 天目录缓存彼此独立。只有连接成功且工具列表通过 Schema 校验后，才更新 `tool_catalog_cache`（TTL = `30 days`）和 `schemaHash`（参数与描述的指纹）。
 5. **沙箱变化重建连接**：如果某个 MCP 服务绑定了沙箱元信息，当沙箱策略收紧或工作区切换时，必须使旧连接池条目失效并重新握手。
 
+**MCP 接入端到端冒烟评测清单**：
+
+- 为每个新接入的 MCP 服务编写 **10 个**相互独立、**只读**、需要多次工具调用、答案稳定且可程序验证的问题。
+- 核心断言：模型仅凭 `search_tools` 返回的摘要能否选对工具、参数写错后能否自己纠正、单次返回体积是否符合模块 03（上下文与压缩，需要时按 SKILL.md §3 导航表按需加载）的截断上限。
+
 ### 3.2 延迟与轻量占位工具加载（保护 KV-Cache 前缀）
 
 ```text
@@ -260,146 +265,12 @@ async function connectWithLinkedOAuth(spec: McpServerSpec, oauth: OAuthStore): P
   4. 需要调用某工具时，用 load_tool_schema 展开完整 JSON Schema，
      以【追加差分消息 tools_added】写入历史末尾（绝不修改请求头工具数组！）
   5. 若工具 schemaHash 与上次用户审批记录不一致 -> 触发 approval_stale（旧审批失效），强制重新审批
-  6. 每次调用仍完整经过 PermissionGuard（权限检查门卫，见 04 模块）校验（untrusted_external 来源默认 ask/deny）
+  6. 每次调用仍完整经过 PermissionGuard（权限检查门卫，见模块 04，需要时按 SKILL.md §3 导航表按需加载）校验（untrusted_external 来源默认 ask/deny）
 ```
 
 > **兼容弱模型的备选方案**：如果目标小模型不擅长处理动态工具差分，可以把所有已展开的低频工具统一经 `call_external_tool(name, arguments)` 这一个代理工具转发，再由内核按 `name` 查表校验 Schema 与权限。代价是模型少了一层原生参数补全，但前缀缓存 100% 稳定。
 
-### 3.3 插件与扩展 SDK 契约及热重载安全
-
-`SemVer` 指语义化版本号（主版本.次版本.修订号，如 `1.2.0`）；`Disposable` 指统一的可销毁句柄，插件卸载时自动调用它清理已注册的工具、钩子与事件监听。
-
-```ts
-export interface PluginManifest {
-  id: string;                        // 唯一反向域名或短标识
-  version: string;                   // SemVer，例如 "1.2.0"
-  kernelApiRange: string;            // 兼容的内核契约版本范围，例如 "^2.0.0"
-  source: "builtin" | "user_global" | "project_local" | "remote";
-  capabilities: Array<"tools" | "hooks" | "skills" | "ui_panel" | "channel">;
-  contentDigest: string;             // 安装包快照哈希；内容变更后旧授权失效
-}
-
-export interface PluginContext {
-  registerTool(def: ToolDef, handler: ToolHandler): Disposable;
-  registerHook<K extends HookName>(name: K, handler: HookHandler<K>, opts?: { priority?: number; timeoutMs?: number }): Disposable;
-  registerSkillSource(dir: string): Disposable;
-  subscribeEvent(listener: (ev: KernelEvent) => void): Disposable;
-  // 严禁暴露以下能力：直接改写 messages[]、绕过 PermissionGuard、修改托管级 deny 规则、读写其他租户密钥
-}
-```
-
-**生命周期与热重载规则**：
-
-1. **工作区信任门禁**：当 `source == "project_local"` 且当前工作区尚未获得用户明确信任时，**禁止加载其任何 Hooks、可执行插件和 `stdio` MCP**。
-2. **版本校验与原子切换**：加载前校验 `kernelApiRange` 是否兼容；激活时锁定已审快照（`contentDigest`）。热重载按以下三步执行：`新实例就绪并校验通过 → 原子切换注册表 → 按 LIFO 逆序释放旧 Scope 句柄`。新版本校验失败则继续保留旧版本运行并记录告警。
-3. **故障隔离**：插件初始化或单次执行抛出的异常，一律在内核边界捕获，仅停用该插件或返回工具错误，绝不让宿主进程崩溃。
-
-### 3.4 完整 Hooks 与 EventBus 生命周期矩阵
-
-下表中用到的三个术语：
-- **Fail-open（失败放行）**：钩子出错或超时时记录告警，但不阻塞主流程继续往下走。
-- **Fail-closed（失败拒绝）**：钩子出错或超时时宁可拦下该次高风险操作，确保安全。
-- **Payload Hash（参数摘要指纹）**：对工具参数计算出的哈希值，参数只要改了一个字符，指纹就会变。
-- **载荷**：本次请求、工具调用或事件携带的数据内容。
-
-| Hook 名称 | 触发时机 | 允许修改载荷？ | 允许拒绝/中断？ | 默认超时 | 抛错/超时策略 | 典型职责定位 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `before_turn` | 收到用户输入、开始新一轮前 | 可在末尾追加 `<system-reminder>` 系统提醒（**禁改前缀**） | 可（终止并返说明） | `3_000 ms` | Fail-open 记告警，不吞用户输入 | 提交前注入上下文提醒或预检输入 |
-| `before_model` | 请求准备完、发给 `ModelAdapter`（模型适配层）前 | 仅可追加注记、脱敏或微调非安全采样参数（**禁改冻结前缀与权限**） | 否（不阻断重试） | `3_000 ms` | 捕获隔离，沿用原请求继续 | 请求前脱敏、补充观测标签 |
-| `before_tool` | 参数校验与 `PermissionGuard` 之后、落盘执行前 | 仅可收窄/规范化只读参数或补审计字段（**改参必重算指纹并重验权限**） | **是（唯一可拒调工具的 Hook）** | `5_000 ms` | **Fail-closed（拒绝该次调用）** | 工具执行前最终策略拦截与审计 |
-| `after_tool` | 工具执行及截断落盘完成后 | 仅可脱敏或附加纠偏提示（**禁把 `ok` 改为 `true` 伪造成功**） | 否 | `3_000 ms` | 捕获隔离，保留原始截断结果 | 工具结果脱敏、附加检查提示 |
-| `before_stop` | 模型无工具调用、准备结束运行时 | 可返回 `{ passed, feedback }` 驱动修正重试 | **是（拦截过早收工）** | `30_000 ms` | 视为未通过或升级人工（受 `max_verify_retries` 最大验收重试次数封顶） | 收工前验收检查，防止草率完成 |
-| `on_compaction` | 上下文压缩开始或提交后（含切点与摘要引用） | **否（只读观测）** | 否 | `2_000 ms` | 异步捕获隔离，**永不阻塞/打断压缩** | 监控压缩频率、切点与摘要质量 |
-| `on_event` | `EventBus` 任意结构化事件发出时 | **否（只读观测）** | 否 | `1_000 ms` | 异步投递不等待，背压丢弃并计数 | 日志采集、指标上报与界面推送 |
-
-**执行顺序、背压与子进程 Hook 协议**：
-
-- **串行与短路**：同名 Hook 按 `(priority 升序, 注册顺序)` 串行执行；一旦某个 `before_tool` 返回 `deny`，立即短路并跳过后续 `before_tool` 及实际执行。
-- **背压保护（Backpressure）**：观测类钩子（`on_compaction`、`on_event`）在类型层面禁止抛出阻断错误，并使用有界队列缓冲。如果消费者处理不过来、队列满了，就丢弃最旧的低优先级事件并累加计数，防止内存被撑爆。
-- **外部子进程隔离**：用户配置的外部脚本钩子必须在独立子进程中运行，通过标准输入输出（stdin/stdout）传递 JSON 消息，不继承敏感凭据环境变量，并严格执行超时强杀和输出截断。
-
-#### 3.4.1 明确阻断信号 vs 守卫自身故障的失败语义（适用等级：Standard / Production）
-
-> **术语大白话**：**fail-closed（失败拒绝 / 默认闭锁）**就是“门卫自己晕倒了，大门必须先关着，不能让所有人趁乱闯进去”；**fail-open（失败放行）**则是“拍照记录员相机坏了，不影响大家正常进出”。
-
-举个日常例子：团队写了一个安全守卫 Hook（挂在 `before_tool`），用来拦截删除数据库或外泄密钥的命令。脚本约定“返回退出码 `2` 才表示拦截”。某天有人部署时不小心跑了 `chmod -x` 去掉了它的可执行权限，或者脚本里改出了一个语法错误崩溃退出（退出码 `126` / `1`）。如果系统天真地认为“只要退出码不是 `2` 就算放行”，安全守卫一旦坏掉就会彻底形同虚设，危险命令全部溜过去！
-
-因此，必须严格把**明确阻断信号**、**明确放行**与**守卫自身故障**拆开归类，并按 Hook 类别决定最终动作：
-
-| 子进程 / Hook 退出或输出情形 | 归类结果 | 安全守卫类 Hook（如 `before_tool` 及策略守卫） | 非安全观测/辅助类 Hook（如 `on_event`、`on_compaction`、`after_tool`） |
-| --- | --- | --- | --- |
-| 结构化返回 `action: "deny"` 或退出码 **`2`** | `explicit_deny`（明确阻断） | **拒绝（`deny`）**，返回原因并记录审计 | 不适用（观测类无阻断权） |
-| 退出码 `0` 且输出合法 `action: "allow"` / `"annotate"`（或约定允许的空输出） | `explicit_allow`（明确放行） | 放行（若含 `updatedArgs` 必重验 Schema 与权限） | 正常应用 |
-| 其他非零退出码（如 `1`、`126`、`127`）、被信号杀死 | `guard_crash`（脚本崩溃/异常退出） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
-| 丢失可执行权限（`EACCES`）、脚本不存在（`ENOENT`） | `guard_spawn_error`（启动失败） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
-| 超过 `timeoutMs` 被强杀 | `guard_timeout`（执行超时） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
-| 输出畸形/无法解析的 JSON、字段缺失或被截断 | `guard_bad_output`（输出解析失败） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
-
-```text
-function classify_hook_outcome(is_security_guard, spawn_err, timed_out, signal, exit_code, stdout):
-  if spawn_err != null:
-    return is_security_guard ? deny("guard_spawn_error: " + spawn_err.code) : isolate_warn("spawn_error")
-  if timed_out or signal != null:
-    return is_security_guard ? deny("guard_timeout_or_signal") : isolate_warn("timeout_or_signal")
-  if exit_code == 2:
-    // 明确阻断信号（退出码 2）：仅对有阻断权的安全守卫类 Hook 生效；观测/辅助类无阻断权，只记录告警
-    return is_security_guard
-      ? deny(extract_reason_or_default(stdout, "blocked_by_hook_exit_2"))
-      : isolate_warn("non_blocking_hook_exit_2_ignored")
-  if exit_code != 0:
-    // 其他非零退出码（1/126/127 等）：对安全守卫绝不能当作放行！
-    return is_security_guard ? deny("guard_nonzero_exit_" + exit_code) : isolate_warn("nonzero_exit_" + exit_code)
-  parsed = parse_hook_json_strict(stdout)
-  if parsed.is_err():
-    return is_security_guard ? deny("guard_bad_output") : isolate_warn("bad_output")
-  if parsed.value.action == "deny":
-    // 结构化 action: "deny" 同样仅对有阻断权的安全守卫类 Hook 生效；观测/辅助类只记录告警不阻断主流程
-    return is_security_guard
-      ? deny(parsed.value.reason ?? "blocked_by_hook")
-      : isolate_warn("non_blocking_hook_deny_ignored")
-  return allow_or_annotate(parsed.value)
-```
-
-> **设计提示**：如果用户确实配置了某个“非关键提示类脚本”且不希望它故障时拦住工具调用，必须在注册时显式标为 `is_security_guard: false` 并降级到非阻断挂点（如 `after_tool` 或 `on_event`）；**凡是挂在 `before_tool` 上的守卫脚本，一律默认为 `is_security_guard: true`（fail-closed）**。
-
-```ts
-// 观测类 EventBus 背压与子进程 Hook 最小线协议
-export interface EventBusOptions {
-  maxQueueSize: number;           // 默认 1_000；超限丢弃最旧低优事件并递增 dropped_events_count
-  listenerTimeoutMs: number;      // 默认 1_000
-}
-
-export interface SubprocessHookRequest {
-  hook: HookName;
-  sessionId: string;
-  payload: Record<string, unknown>; // 已脱敏，不含密钥原文
-  timeoutMs: number;
-}
-
-export interface SubprocessHookResponse {
-  action: "allow" | "deny" | "annotate";
-  reason?: string;                // deny 时返回给模型与审计日志
-  reminder?: string;              // 仅允许追加至末尾 <system-reminder>
-  updatedArgs?: Record<string, unknown>; // 仅 before_tool 可选；内核必重跑 Schema + PermissionGuard
-}
-
-// 故障隔离调用封装：任何观测类异常都会被捕获并计入指标
-async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, metrics: Metrics) {
-  try {
-    await withTimeout(fn(), timeoutMs);
-  } catch (err) {
-    metrics.inc("hook_error_isolated_total");
-    logger.warn("observing_hook_failed", { error: sanitizeError(err) });
-  }
-}
-```
-
-**MCP 接入端到端冒烟评测清单**：
-
-- 为每个新接入的 MCP 服务编写 **10 个**相互独立、**只读**、需要多次工具调用、答案稳定且可程序验证的问题。
-- 核心断言：模型仅凭 `search_tools` 返回的摘要能否选对工具、参数写错后能否自己纠正、单次返回体积是否符合 [03 上下文与压缩](./03-context-and-compaction.md) 的截断上限。
-
-### 3.5 受限代码编排模式（Code Mode）架构、状态机与伪代码
+### 3.3 受限代码编排模式（Code Mode）架构、状态机与伪代码
 
 先用大白话把这一节会反复用到的几个词讲清楚：
 - **宿主（Host）**：运行 Agent 主循环、保管权限规则和沙箱的外围内核程序。脚本只能“向宿主申请调工具”，不能自己碰系统资源。
@@ -411,7 +282,7 @@ async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, m
 
 > **语法声明**：本节脚本示例借用类 JavaScript 的 `await` / `Promise.all` 风格表达异步等待与并发发起，**这只是示意语法**；任何语言（只要具备可中断的受限求值引擎与异步任务/线程句柄抽象）都可以等价实现。
 
-#### 3.5.1 总体架构与目录发现用法
+#### 3.3.1 总体架构与目录发现用法
 
 **通俗理解**：把 Code Mode 想象成一个“玻璃房里的临时工”。模型写好一小段任务脚本递进去，玻璃房里没有门窗（断网、没硬盘、不能乱执行动态代码），只有一个对讲机连着宿主前台。每次脚本要查数据或改数据，都必须通过对讲机逐笔申报、过安检、领号码牌；干完活或超时被叫停时，前台立刻拔掉对讲机、退掉所有排队号，只把脱敏后的精简汇报递回给模型。
 
@@ -457,7 +328,7 @@ async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, m
   - **检索边界区分**：脚本内 `tools.search` **只暴露**当前已授权挂载到本脚本工具树中的工具（不含 `code_mode: false` 服务）；外层 `search_tools` **仍须**让模型按正常权限找到 `code_mode: false` 服务以及整体降级后的工具，用于懒加载原生工具调用，但绝不得暴露当前用户无权知道的服务。
   - 外部服务返回的工具描述、Schema 示例和业务数据**全部视为不可信数据**，绝不能用来修改宿主权限、伪造审批或覆盖系统指令。
 
-#### 3.5.2 执行状态机
+#### 3.3.2 执行状态机
 
 **通俗理解**：一次 `execute` 脚本就像一趟有明确站点的列车——先过安检（查隔离和预算），再进站跑任务；中途只要撞上“需要人工审批”、“超时/超限”或“用户点击取消”，立刻拉响关闸铃声，**先关掉入口不接新单，再清退所有排队中和运行中的任务**，最后统一过安检门（脱敏 + 字节上限）才把结果交给模型。
 
@@ -494,7 +365,7 @@ async function invokeObservingHook(fn: () => Promise<void>, timeoutMs: number, m
                   └──(因超时/超限/取消/关闭触发)──► [已中止 Aborted (含 abortKind)]
 ```
 
-#### 3.5.3 关键数据结构
+#### 3.3.3 关键数据结构
 
 **通俗理解**：下面几个结构就是给这套流程定下来的“标准表格”。最重要的两个约定是：① `CodeModeErrorCode` 固定只有 **7 类**错误码，方便模型看懂该怎么修；② `CodeModeBudget` 区分了“默认值”和“宿主硬上限”，调用方最多只能往小调；③ `pendingApprovals` 是**数组**而不是单个对象，避免并发时多个待批请求互相覆盖。
 
@@ -588,7 +459,7 @@ export interface CodeModeResult {
 }
 ```
 
-#### 3.5.4 完整核心伪代码（语言无关）
+#### 3.3.4 完整核心伪代码（语言无关）
 
 **1) 宿主预算核定、降级开关优先级与会话中切换（保护前缀缓存）**
 
@@ -923,7 +794,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
     task_id = new_id()
     idem_key = make_idem_key(outer_call.call_id, tool_calls_used, tool_path, clean_args)
 
-    // 预审权限：明确 deny 或 ask 就不占用并发名额（decision 字段来自 04 PermissionDecision）
+    // 预审权限：明确 deny 或 ask 就不占用并发名额（decision 字段来自模块 04 PermissionDecision）
     pre_decision = permission_guard.evaluate(tool.def, clean_args, ctx, policy_store, approval_store)
     if pre_decision.decision == "deny":
       return reject_with("permission_denied", "denied by host permission policy: " + pre_decision.reason)
@@ -958,7 +829,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
         record_pending_approval(task_id, tool.def, tool_path, clean_args, recheck_decision, idem_key)
         return reject_with("permission_denied", "awaiting human approval")
 
-      // before_tool Hook（Fail-closed）
+      // before_tool Hook（Fail-closed，详见模块 09b）
       hook_res = hooks.run_before_tool(ctx, tool.def, clean_args)
       if hook_res.action == "deny":
         return reject_with("permission_denied", "blocked by before_tool hook: " + hook_res.reason)
@@ -978,7 +849,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
           record_pending_approval(task_id, tool.def, tool_path, clean_args, upd_decision, idem_key)
           return reject_with("permission_denied", "awaiting human approval after before_tool rewrite")
 
-      // Intent-Before-Action（与 01 完全一致：先在同一事务落盘意图再执行副作用！）
+      // Intent-Before-Action（与模块 01 完全一致：先在同一事务落盘意图再执行副作用！）
       intent_seq = storage.begin_subtool_execution(ctx, outer_call.call_id, task_id, tool.def, clean_args, idem_key)
 
       // 落盘意图后、真正执行前再次检查取消状态；若已取消则标记 aborted 且绝不执行工具
@@ -1015,7 +886,7 @@ function execute_code_mode(code, outer_call, ctx, cfg, requested_budget, service
       return ok(safe_out)
     catch err:
       mapped = classify_and_redact_error(err, secret_broker)
-      // 副作用结果不确定时（如超时/断连），按 01 标为 unknown_outcome，绝不自动重跑！
+      // 副作用结果不确定时（如超时/断连），按模块 01 标为 unknown_outcome，绝不自动重跑！
       final_status = (is_outcome_uncertain(err) and tool.def.side_effect_level != "read_only") ? "unknown_outcome" : "error"
       storage.finish_subtool_terminal(ctx, task_id, final_status, mapped)
       receipts.append({ subCallId: task_id, outerCallId: outer_call.call_id, toolPath: tool_path,
@@ -1134,7 +1005,7 @@ return {
 };
 ```
 
-**取消语义对齐（与 [02 主循环](./02-agent-loop-and-control-flow.md) 一致）**：
+**取消语义对齐（与模块 02 主循环一致，需要时按 SKILL.md §3 导航表按需加载）**：
 - `user_cancel`：触发 `trigger_abort("user_cancel")`，关闭入口、取消全部排队任务、给运行中子调用 `drainGraceMs`（默认 `2s`）宽限期后强停；返回 `status: "aborted", abortKind: "user_cancel"`（绝不误报 `completed`），释放外层会话认领。
 - `process_shutdown`：中止当前解释器并返回 `abortKind: "process_shutdown"`，但**保留数据库 `active_claim`**，重启后按 `tool.intent_recorded` 账本扫描恢复；已落盘意图且有副作用但结果未知的子调用标为 `unknown_outcome`，绝不静默重放。
 
@@ -1152,8 +1023,6 @@ return {
 | **MCP 工具加载** | 启动时把 4 个 MCP 的 120 个完整 JSON Schema 全塞进 `tools` 请求头 | 启动只放 `search_tools` 占位 + 每服一行摘要；命中后再按 `tools_added` 差分物化 |
 | **权限与漂移** | MCP 返回新工具 `deploy_prod`，内核自动设为 `allow` 且不核验 Schema 变化 | 新工具默认 `ask/deny`；记录 `schemaHash`，描述或参数漂移立即让旧审批失效 |
 | **单服故障** | 启动时 `Promise.all(servers.map(connect))` 无超时，挂一个死服全员卡死 | 单服隔离、超时分层（连接 30s / 探测 5s）、冷启动 4 倍退避共 6 次、故障降级为 `degraded` |
-| **观测钩子** | `on_event` 同步执行且不 `try/catch`，日志平台抖动导致整个 Agent 报错退出 | `on_event` / `on_compaction` 只读异步 + 异常全捕获 + 独立背压上限 |
-| **Hook 改参** | `before_tool` 默默把 `path: "a.txt"` 改成 `"/etc/passwd"` 后绕过权限直接执行 | Hook 若改写参数，内核强制重新执行 Schema 校验、`realpath` 归一化与 `PermissionGuard` 复审 |
 | **Code Mode 隔离** | 在主进程脚本环境里 `delete globalThis.fs` 就让模型跑生成代码 | 使用独立纯受限解释器（无 FS/网络/`eval`/动态导入/原型逃逸）；无真隔离则强制禁用 |
 | **Code Mode 权限** | 外层 `execute` 放行一次后，脚本内部调什么工具都不再走审批和校验 | 脚本内**每一次**子调用 100% 穿透 Schema、`PermissionGuard`、审批哈希、`before_tool` 与意图落盘 |
 | **Code Mode 预算与清理** | 不限调用次数和输出大小，脚本结束或超时后任由未完成请求后台乱跑 | 强制 `timeoutMs`/`maxToolCalls`/`maxOutputBytes` 三重硬预算，并发上限 8，退出即排空中止 |
@@ -1186,17 +1055,15 @@ searchIndex.upsert({
 
 ## 5. 分步施工指南
 
-1. **定义 Hook 与 `EventBus` 接口**：先落地 `before_turn`、`before_model`、`before_tool`、`after_tool`、`before_stop`、`on_compaction`、`on_event` 7 个标准生命周期点，用类型系统和运行时封装严格区分“可拒调/可受控修改”与“只读观测”。
-2. **实现工作区信任门禁与插件 `Scope` 管理**：未信任项目禁止加载本地 Hooks、可执行插件和 `stdio` MCP；每个插件绑定按 LIFO 顺序销毁的 `Disposable` 列表与 `kernelApiRange` 兼容校验。
-3. **实现 MCP 命名与目录缓存**：落地 `buildQualifiedToolName`（64 字符 + 8 位 SHA-256）、`computeCatalogCacheKey`（剔除易变字段，30 天 TTL）以及 `schemaHash` 漂移检测。
-4. **实现 MCP 传输与容错状态机**：封装 `stdio` / `streamable_http` / `sse_legacy` 传输层，接入分层超时、OAuth `AbortSignal` 联动取消、断线重连退避（1s–10s）与冷启动退避（`2s × 4^n`，6 次封顶）。
-5. **接入延迟工具加载（`search_tools`）**：冻结首部 `tools`，注册极简的 `search_tools` 占位工具；命中后通过 [03 上下文与压缩](./03-context-and-compaction.md) 的 `tools_added` 差分追加 Schema。
-6. **为每个接入的 MCP 服务配最小评测题**：编写 10 个独立、只读、多步调用、答案稳定且可程序验证的端到端测试题，检查工具描述和返回值是否清晰、不超限。
-7. **接入纯受限解释器与隔离能力探测（Code Mode）**：实现 `ConfinedRuntimeProvider` 接口，启动时校验真隔离标志 `hostIsolationVerified`；无法提供真隔离的部署环境必须默认 `code_mode = false`。
-8. **实现轮询目录与内置 `tools.search`**：按命名空间轮询分配 `catalogBudgetBytes` 冻结目录摘要；提供只读 `tools.search` 供精确发现未展示的签名，并在说明中禁止猜测工具路径。
-9. **实现纯数据边界、错误脱敏与并发桥接**：落地 `validate_pure_json_boundary`（拒引用/Promise/二进制/原型键）、7 类标准错误码脱敏映射、大附件宿主收集外挂 `artifact_ref`，以及默认上限 8 的并发信号量与未完成任务排空清理。
-10. **贯通权限穿透、三重硬预算与审批不重放**：确保每次子调用在排队前、拿到名额执行前和 `before_tool` 改参后都 100% 穿过纯数据、Schema、`PermissionGuard` 与写前意图落盘；由宿主核定 `timeoutMs` / `maxToolCalls`（默认 100）/ `maxOutputBytes`（约束整个返回信封）；遇到 `ask` 暂停并返回 `completedReceipts` 与全部 `pendingApprovals`；确保关闭入口后同时清理 `queued` 和 `in_flight` 并打断死循环。
-11. **接入弱模型降级开关与混合模式路由**：按「宿主真隔离 > 托管策略 > 服务级 > 模型档位」优先级解析 `code_mode`；验证会话中途切换不修改头部冻结的 `tools[]`。
+1. **实现 MCP 命名与目录缓存**：落地 `buildQualifiedToolName`（64 字符 + 8 位 SHA-256）、`computeCatalogCacheKey`（剔除易变字段，30 天 TTL）以及 `schemaHash` 漂移检测。
+2. **实现 MCP 传输与容错状态机**：封装 `stdio` / `streamable_http` / `sse_legacy` 传输层，接入分层超时、OAuth `AbortSignal` 联动取消、断线重连退避（1s–10s）与冷启动退避（`2s × 4^n`，6 次封顶）。
+3. **接入延迟工具加载（`search_tools`）**：冻结首部 `tools`，注册极简的 `search_tools` 占位工具；命中后通过模块 03（上下文与压缩，需要时按 SKILL.md §3 导航表按需加载）的 `tools_added` 差分追加 Schema。
+4. **为每个接入的 MCP 服务配最小评测题**：编写 10 个独立、只读、多步调用、答案稳定且可程序验证的端到端测试题，检查工具描述和返回值是否清晰、不超限。
+5. **接入纯受限解释器与隔离能力探测（Code Mode）**：实现 `ConfinedRuntimeProvider` 接口，启动时校验真隔离标志 `hostIsolationVerified`；无法提供真隔离的部署环境必须默认 `code_mode = false`。
+6. **实现轮询目录与内置 `tools.search`**：按命名空间轮询分配 `catalogBudgetBytes` 冻结目录摘要；提供只读 `tools.search` 供精确发现未展示的签名，并在说明中禁止猜测工具路径。
+7. **实现纯数据边界、错误脱敏与并发桥接**：落地 `validate_pure_json_boundary`（拒引用/Promise/二进制/原型键）、7 类标准错误码脱敏映射、大附件宿主收集外挂 `artifact_ref`，以及默认上限 8 的并发信号量与未完成任务排空清理。
+8. **贯通权限穿透、三重硬预算与审批不重放**：确保每次子调用在排队前、拿到名额执行前和 `before_tool` 改参后都 100% 穿过纯数据、Schema、`PermissionGuard` 与写前意图落盘；由宿主核定 `timeoutMs` / `maxToolCalls`（默认 100）/ `maxOutputBytes`（约束整个返回信封）；遇到 `ask` 暂停并返回 `completedReceipts` 与全部 `pendingApprovals`；确保关闭入口后同时清理 `queued` 和 `in_flight` 并打断死循环。
+9. **接入弱模型降级开关与混合模式路由**：按「宿主真隔离 > 托管策略 > 服务级 > 模型档位」优先级解析 `code_mode`；验证会话中途切换不修改头部冻结的 `tools[]`。
 
 ---
 
@@ -1209,9 +1076,6 @@ searchIndex.upsert({
 - [ ] **冷启动与单服降级**：模拟 1 个 MCP 服务始终连接失败、1 个正常 → 正常工具照常可用；失败服务按 `2s, 8s, 32s...` 退避，并在第 6 次后进入 `disabled_failed` 停止重试。
 - [ ] **OAuth 取消竞态**：连接超时触发时，OAuth 刷新同步被中止；迟到返回的旧令牌无法覆盖当前凭据。
 - [ ] **Schema 漂移失效审批**：用户曾批准 `tool_x`（`schemaHash=H1`），模拟服务端改动 `description` 或 `inputSchema`（`H2`） → 下次调用强制重新进入 `ask_user`。
-- [ ] **观测钩子隔离**：向 `on_event` 与 `on_compaction` 注入必抛异常和 10 秒死等 → 主循环正常完成，且耗时不被拖慢超过超时上限。
-- [ ] **未信任工作区防护**：`workspace_trusted = false` 时打开含项目 Hook 和 `stdio` MCP 的目录 → Hooks 与 MCP 执行次数严格为 **0**。
-- [ ] **改参重验权限**：`before_tool` 试图修改工具参数 → 内核自动重跑 Schema 校验与 `PermissionGuard` 检查，拒绝越权路径。
 - [ ] **Code Mode 单次编排并发过滤（Mock-Model）**：
   - *输入*：挂载 3 个模拟服务（共 50 条记录，含 12 条符合条件的详情），设 `maxConcurrency = 8`。
   - *模拟行为*：Mock 模型第 1 轮仅返回 1 次 `execute`，脚本并发查询 3 服务、过滤出 12 条、并发拉取详情并聚合返回 3 行汇总。
@@ -1239,9 +1103,7 @@ searchIndex.upsert({
 | --- | --- |
 | “就接入了 2 个 MCP、30 个工具，全放系统头里也没多少 token” | **禁止。** 仅 35 个工具就能吞掉约 26K tokens，并显著稀释模型选工具的准确率；统一走 `search_tools` 占位 + 按需差分加载。 |
 | “MCP 服务能连上，所以它的工具默认设为 `allow` 吧” | **禁止。** 动态发现与推断 Schema **绝不自动赋权**；默认必须为 `ask` 或 `deny`，高风险服务加来源标记与显式审批。 |
-| “`on_event` 只是回调函数，直接 `await listener(ev)` 简单点” | **禁止。** 慢监听或抛错会直接卡死或炸毁主循环；观测类钩子必须有超时保护、异常全捕获并异步背压。 |
 | “MCP 名称太长直接 `.slice(0, 64)` 截断就行” | **禁止。** 纯截断会产生同名碰撞导致调错工具；必须截断至 55 字符并拼接 8 位 SHA-256 哈希后缀。 |
-| “打开项目自动跑 `.agent/hooks/` 才是零配置好体验” | **禁止。** 未信任工作区运行任意 Hook 等同零点击代码执行；必须先通过工作区信任确认。 |
 | “连不上 MCP 就每隔 1 秒无限重试直到连上” | **禁止。** 必须区分断线重连（1s–10s）与冷启动退避（2s 起 4 倍增长共 6 次后停止），防止日志风暴与 CPU 空耗。 |
 | “把 `fs`、`fetch`、`process` 从全局作用域删掉就能安全跑模型脚本了” | **禁止。** 仅删全局变量极易通过原型链、构造函数或动态导入逃逸。必须使用真正隔离的纯受限解释器/沙箱；无真隔离就强制禁用 Code Mode。 |
 | “用户已经允许调 `execute` 了，里面的子工具不用再逐个过权限吧” | **禁止。** 那样等于给模型发了一张绕过所有安全策略的万能通行证。脚本内每一次子调用必须 100% 穿透 Schema、`PermissionGuard`、审批哈希与 `before_tool`。 |
@@ -1257,10 +1119,8 @@ searchIndex.upsert({
 上层业务生态可通过本模块安全挂载，无需修改内核代码：
 
 - **领域 MCP 连接包（`McpBundle`）**：用声明式配置注册一组业务 MCP 服务、可信等级、默认权限规则及推荐的 10 道只读冒烟评测题。
-- **插件分发包（`PluginPackage`）**：打包工具 + Hooks + Skills + 权限预设，通过 `kernelApiRange` 与 `contentDigest` 实现版本化安全启用与回滚。
-- **外部审计与遥测订阅器**：订阅 `on_event` 接入 OpenTelemetry（通用监控与链路追踪标准）、成本告警或 SIEM（安全信息与事件管理系统），详见 [14 评测、可观测性与生产运维](./14-evals-observability-and-production-ops.md)。
-- **渠道审批桥接**：将 MCP Elicitation 与 `before_tool` / `explicit_only` 审批请求统一转交给 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md) 处理。
+- **渠道审批桥接（MCP Elicitation）**：将 MCP Elicitation 追问与审批请求统一转交给模块 13（多渠道与人机协作，需要时按 SKILL.md §3 导航表按需加载）处理。
 - **受限运行时驱动（`ConfinedRuntimeProvider`）**：可插拔替换底层隔离引擎（如独立无操作系统绑定的小型解释器或轻量隔离沙箱），必须如实上报 `hostIsolationVerified` 能力声明与 `destroy()` 清理钩子。
 - **Code Mode 目录预算策略（`CodeModeCatalogPolicy`）**：允许业务层自定义命名空间轮询权重、摘要长度与默认隐藏规则（但不得绕过 `managed` 禁令与混合模式排除规则）。
-- **边界大附件收集器（`ArtifactCollector`）**：把子工具返回的二进制文件或超大文本安全落盘至 [01 数据模型与持久化](./01-data-model-and-storage.md) 的大对象存储，仅向脚本与上下文回传 `artifact_ref` 与安全预览。
+- **边界大附件收集器（`ArtifactCollector`）**：把子工具返回的二进制文件或超大文本安全落盘至模块 01（数据模型与持久化，需要时按 SKILL.md §3 导航表按需加载）的大对象存储，仅向脚本与上下文回传 `artifact_ref` 与安全预览。
 - **弱模型回退路由器（`CodeModeFallbackRouter`）**：根据模型档位声明或运行期连续语法错误率自动触发 `code_mode: false` 降级，无缝切换至 `search_tools` 懒加载原生调用路径并维持前缀缓存稳定。

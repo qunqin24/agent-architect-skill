@@ -3,9 +3,21 @@
 > **模块定位**：通用 Agent 内核的单一事实来源（Single Source of Truth，即所有状态最终都以这里为准，其他地方只是它的副本或缓存）。
 > **前置依赖**：无（第 1 个实现模块）。
 > **对齐契约**：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。
-> **关联模块**：[02 主循环](./02-agent-loop-and-control-flow.md)、[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)、[10 检查点与分叉](./10-checkpoints-undo-and-branching.md)、[12 后台任务](./12-background-tasks-routines-and-triggers.md)。
+> **关联模块**：02 主循环（按 SKILL.md §3 按需加载）、03 上下文与压缩（按 SKILL.md §3 按需加载）、04 工具与权限（按 SKILL.md §3 按需加载）、10 检查点与分叉（按 SKILL.md §3 按需加载）、12 后台任务（按 SKILL.md §3 按需加载）。
 >
 > **术语速记**：**幂等键（Idempotency Key）**（每次业务操作分配的唯一防重编号，哪怕请求重复发送，对方凭它也只办理一次）；**脑裂（Split-Brain）**（两个进程都以为自己拿着控制权，同时改写同一份数据导致内容互相覆盖）；**租约栅栏令牌（Fencing Token）**（每次进程抢锁分配一个递增编号，旧进程复活后编号过期就会被拒绝写入）；**致命三要素**（同一上下文同时出现“私有敏感数据 + 不可信外部内容 + 对外发送能力”）。
+
+
+## 目录
+
+- [1. 解决的核心问题](#1-解决的核心问题)
+- [2. 为什么这么设计](#2-为什么这么设计)
+- [3. 最优实现方案](#3-最优实现方案)
+- [4. 正反例对比](#4-正反例对比)
+- [5. 分步施工指南](#5-分步施工指南)
+- [6. 硬性验收门禁](#6-硬性验收门禁)
+- [7. 反借口表](#7-反借口表)
+- [8. 上层扩展接口](#8-上层扩展接口)
 
 ---
 
@@ -34,7 +46,7 @@
 
 - **朴素方案为什么会失败**：早期做法常把一条消息存成 `{ role, content: string, tool_calls? }`，等一整轮全部跑完才一次性落库。但在流式输出和并行工具调用场景里，模型流通道和工具执行器会同时往同一步骤写数据。扁平字符串既装不下思考块的原生元数据与加密签名（用来证明这段思考过程确实是模型自己之前生成的）、流式还没传完的半截参数（`raw_input`）、执行中的进度（`metadata`），也无法在崩溃后精准定位到**具体哪一个工具调用**还卡在半路。
 - **工程依据**：采用 `Session → Message → Part` 三层结构（配套收件箱表与工具状态/大对象表），用 `(session_id, seq)` 严格递增保证消息顺序，用 `(message_id, ordinal)`（`ordinal` 是消息内部部件从 0 开始的顺序号）保证部件顺序。同时在 `Message` 上保留可选的 `parent_id`（指向上一条消息的 ID），就能天然形成无损的树形分支结构；并把“只持久化、不发给模型”的记录与“要进入模型上下文”的记录严格分开。
-- **本内核设计**：统一采用 `Session → Message → Part` 三层结构，并在 `Message` 上保留 `parent_id`，无缝支撑后续的撤销与分叉（详见 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）。
+- **本内核设计**：统一采用 `Session → Message → Part` 三层结构，并在 `Message` 上保留 `parent_id`，无缝支撑后续的撤销与分叉（详见 10 检查点与分叉（按 SKILL.md §3 按需加载））。
 
 ### 2.2 工具状态机扩展为六态与写前意图持久化（Intent-Before-Action）
 
@@ -413,9 +425,9 @@ export interface ProvenanceMeta {
 
 此外，`SessionRecord` 与 `compaction_meta` 预留了三组可选字段，分别服务于后续模块（全量 `snake_case`，不影响既有单测）：
 
-- **`compaction_meta.source_verification`**：记录压缩摘要的来源核验结果（`verifier_mode`: `"rule_check" | "isolated_judge" | "hybrid"`、`verified_count`、`dropped_unverified_count`、`flagged_unverified_count`），详见 [03 上下文与压缩](./03-context-and-compaction.md)。
-- **`SessionRecord.subagent_mode` 与 `memory_scope`**：标记子会话启动方式（`"fresh" | "fork"`）及子代理专属记忆作用域（`"none" | "user" | "project" | "local"`），详见 [08 多 Agent 编排](./08-multi-agent-orchestration.md) 与 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)。
-- **`SessionRecord.subagent_usage_totals`**：独立归集子会话消耗并汇总到父会话（与父会话自身 `usage_totals` 区分，防止重复计算），详见 [08 多 Agent 编排](./08-multi-agent-orchestration.md) 与 [14 评测与运维](./14-evals-observability-and-production-ops.md)。
+- **`compaction_meta.source_verification`**：记录压缩摘要的来源核验结果（`verifier_mode`: `"rule_check" | "isolated_judge" | "hybrid"`、`verified_count`、`dropped_unverified_count`、`flagged_unverified_count`），详见 03 上下文与压缩（按 SKILL.md §3 按需加载）。
+- **`SessionRecord.subagent_mode` 与 `memory_scope`**：标记子会话启动方式（`"fresh" | "fork"`）及子代理专属记忆作用域（`"none" | "user" | "project" | "local"`），详见 08 多 Agent 编排（按 SKILL.md §3 按需加载） 与 06 记忆与 Skills（按 SKILL.md §3 按需加载）。
+- **`SessionRecord.subagent_usage_totals`**：独立归集子会话消耗并汇总到父会话（与父会话自身 `usage_totals` 区分，防止重复计算），详见 08 多 Agent 编排（按 SKILL.md §3 按需加载） 与 14 评测与运维（按 SKILL.md §3 按需加载）。
 
 ---
 
@@ -489,7 +501,7 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
 
 ## 6. 硬性验收门禁
 
-全部通过后，才能进入 [02 主循环](./02-agent-loop-and-control-flow.md)：
+全部通过后，才能进入 02 主循环（按 SKILL.md §3 按需加载）：
 
 - [ ] **Schema 对齐断言**：构造包含全部 `Part` 类型与全部 6 种 `ToolState` 的样本，通过 `../assets/session-message-part.schema.json` 与 `../assets/event-log.schema.json` 校验，退出码为 0。
 - [ ] **写前意图断言**：在工具执行函数内检查存储中已存在该 `call_id` 对应的 `tool.intent_recorded` 事件，且 `state.status == "running"`；否则测试失败。
@@ -522,8 +534,8 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
 
 本模块稳定后，后续模块与上层业务只需通过以下接口接入，**严禁绕过 `StorageAdapter` 直接读写底层表或文件**：
 
-1. **事件订阅与断线续传**（供 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)）：调用 `list_events(scope, session_id, { after_seq })`，让客户端断线后从最后一个连续确认的序号无缝续传。
-2. **分支与两阶段回退**（供 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）：基于 `Message.parent_id`、`SessionRecord.fork_from` 与只追加事件做无损分支；文件快照与事务回退（独立 Git 仓或私有 Git 引用事务）挂在 `SnapshotStore`（专门存文件快照的扩展接口）上，不污染会话表。
-3. **跨会话长期记忆分离**（供 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）：长期记忆必须使用独立的 `MemoryStore`（按 `(tenant_id, user_id, scope)` 隔离），严禁把会话事件日志直接当成长期记忆灌给模型。
-4. **后台任务句柄挂载**（供 [12 后台任务](./12-background-tasks-routines-and-triggers.md)）：异步命令或子 Agent 启动后，把持久句柄写入 `ToolState.running.durable_handle`，并通过 `enqueue_inbox` + `doorbell` 原子投递完成通知。
-5. **脱敏导出与回放**（供 [07 验收测试套件](./07-acceptance-test-suite.md)）：提供 `export_trace(scope, session_id, redactor)` 导出脱敏 JSONL 轨迹，直接喂给模拟（Mock）回放测试与离线评测流水线。
+1. **事件订阅与断线续传**（供 13 多渠道与人机协作（按 SKILL.md §3 按需加载）、14 评测与运维（按 SKILL.md §3 按需加载））：调用 `list_events(scope, session_id, { after_seq })`，让客户端断线后从最后一个连续确认的序号无缝续传。
+2. **分支与两阶段回退**（供 10 检查点与分叉（按 SKILL.md §3 按需加载））：基于 `Message.parent_id`、`SessionRecord.fork_from` 与只追加事件做无损分支；文件快照与事务回退（独立 Git 仓或私有 Git 引用事务）挂在 `SnapshotStore`（专门存文件快照的扩展接口）上，不污染会话表。
+3. **跨会话长期记忆分离**（供 06 记忆与 Skills（按 SKILL.md §3 按需加载））：长期记忆必须使用独立的 `MemoryStore`（按 `(tenant_id, user_id, scope)` 隔离），严禁把会话事件日志直接当成长期记忆灌给模型。
+4. **后台任务句柄挂载**（供 12 后台任务（按 SKILL.md §3 按需加载））：异步命令或子 Agent 启动后，把持久句柄写入 `ToolState.running.durable_handle`，并通过 `enqueue_inbox` + `doorbell` 原子投递完成通知。
+5. **脱敏导出与回放**（供 07 验收测试套件（按 SKILL.md §3 按需加载））：提供 `export_trace(scope, session_id, redactor)` 导出脱敏 JSONL 轨迹，直接喂给模拟（Mock）回放测试与离线评测流水线。
