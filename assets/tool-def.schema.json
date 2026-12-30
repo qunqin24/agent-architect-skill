@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-foundation-skill.local/assets/tool-def.schema.json",
+  "title": "Tool Definition Schema",
+  "description": "Canonical schema for registering tools with risk levels, idempotency guarantees, timeout/concurrency policies, truncation mode, and lazy-loading metadata.",
+  "$comment": "Mapping note: prose examples using read/write map directly to read_only/mutating.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "description",
+    "parameters_schema",
+    "risk_level",
+    "idempotent"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "description": "Unique stable snake_case identifier (<=64 chars for cross-provider compatibility)."
+    },
+    "aliases": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+      "uniqueItems": true,
+      "description": "Optional unambiguous aliases for weak-model input repair."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Exact usage, preconditions, return IDs, and when NOT to use this tool."
+    },
+    "parameters_schema": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object" },
+        "required": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "additionalProperties": { "type": "boolean" }
+      },
+      "description": "Strict JSON Schema for argument validation. Must be serialized with deterministic key sorting."
+    },
+    "risk_level": {
+      "type": "string",
+      "enum": ["read_only", "mutating", "external", "destructive"],
+      "description": "Base risk classification; shell-like tools must refine dynamically per invocation resource."
+    },
+    "explicit_only": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, blanket '*' allow rules cannot auto-approve this tool; explicit named approval is required."
+    },
+    "idempotent": {
+      "type": "boolean",
+      "description": "Whether re-executing the identical request with the same idempotency_key produces no extra side effect."
+    },
+    "ends_turn": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this tool may still run on the final wrap-up step."
+    },
+    "source": {
+      "type": "string",
+      "enum": ["builtin", "business", "mcp", "plugin", "dynamic"],
+      "default": "business"
+    },
+    "schema_version": {
+      "type": "string",
+      "default": "1.0.0"
+    },
+    "timeout_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_timeout_ms": { "type": "integer", "minimum": 100, "default": 30000 },
+        "max_timeout_ms": { "type": "integer", "minimum": 100, "default": 600000 },
+        "cooperative_stop_ms": { "type": "integer", "minimum": 0, "default": 5000 },
+        "io_drain_grace_ms": { "type": "integer", "minimum": 0, "default": 2000 },
+        "background_on_timeout": { "type": "boolean", "default": false }
+      }
+    },
+    "concurrency_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["sequential", "parallel_safe", "per_resource_lock", "exclusive_pause"],
+          "default": "sequential"
+        },
+        "per_call_check": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether concurrency safety must be re-evaluated using each call's concrete arguments."
+        },
+        "lock_key_paths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Argument JSON paths used to derive mutex keys (e.g. canonical file path)."
+        }
+      }
+    },
+    "truncation_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["head", "tail", "head_tail"], "default": "head_tail" },
+        "max_lines": { "type": "integer", "minimum": 1, "default": 2000 },
+        "max_bytes": { "type": "integer", "minimum": 256, "default": 51200 },
+        "max_line_chars": { "type": "integer", "minimum": 64, "default": 2000 },
+        "preview_bytes": { "type": "integer", "minimum": 128, "default": 4000 }
+      }
+    },
+    "lazy_loading": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deferred": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, expose only lightweight search summary initially and load full schema on demand via tool_delta."
+        },
+        "search_keywords": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "group": { "type": "string" },
+        "schema_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "examples": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "should_use": { "type": "array", "items": { "type": "string" } },
+        "should_not_use": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

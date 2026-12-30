@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-foundation-skill.local/assets/session-message-part.schema.json",
+  "title": "Session, Message, and MessagePart Schema",
+  "description": "Language-agnostic canonical schema for Agent session records, messages, typed parts, and the 6-state ToolPart lifecycle machine.",
+  "$defs": {
+    "TenantScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant_id", "user_id", "workspace_id"],
+      "properties": {
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "user_id": { "type": "string", "minLength": 1 },
+        "workspace_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "TokenUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "reasoning", "cache_read", "cache_write"],
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 },
+        "cache_read": { "type": "integer", "minimum": 0 },
+        "cache_write": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "KernelError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "input_excerpt": { "type": "string", "maxLength": 2048 }
+      }
+    },
+    "SessionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "scope",
+        "agent_id",
+        "model",
+        "status",
+        "doorbell",
+        "last_seq",
+        "last_event_seq",
+        "taint_flags",
+        "usage_totals",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^ses_[A-Za-z0-9_-]+$" },
+        "scope": { "$ref": "#/$defs/TenantScope" },
+        "parent_session_id": { "type": ["string", "null"] },
+        "fork_from": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["session_id", "boundary_seq"],
+          "properties": {
+            "session_id": { "type": "string", "minLength": 1 },
+            "boundary_seq": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "agent_id": { "type": "string", "minLength": 1 },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider_id", "model_id"],
+          "properties": {
+            "provider_id": { "type": "string", "minLength": 1 },
+            "model_id": { "type": "string", "minLength": 1 },
+            "variant": { "type": "string" }
+          }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["idle", "running", "paused_for_approval", "completed", "failed", "interrupted"]
+        },
+        "active_claim": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["owner_id", "fencing_token", "claimed_at", "lease_expires_at", "run_id"],
+          "properties": {
+            "owner_id": { "type": "string", "minLength": 1 },
+            "fencing_token": { "type": "integer", "minimum": 1 },
+            "claimed_at": { "type": "integer", "minimum": 0 },
+            "lease_expires_at": { "type": "integer", "minimum": 0 },
+            "run_id": { "type": "string", "minLength": 1 }
+          }
+        },
+        "doorbell": { "type": "boolean" },
+        "last_seq": { "type": "integer", "minimum": 0 },
+        "last_event_seq": { "type": "integer", "minimum": 0 },
+        "taint_flags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["read_private", "saw_untrusted"] }
+        },
+        "usage_totals": {
+          "allOf": [
+            { "$ref": "#/$defs/TokenUsage" },
+            {
+              "type": "object",
+              "required": ["cost_usd"],
+              "properties": {
+                "cost_usd": { "type": "number", "minimum": 0 }
+              }
+            }
+          ]
+        },
+        "created_at": { "type": "integer", "minimum": 0 },
+        "updated_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "TextPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ordinal", "text"],
+      "properties": {
+        "type": { "const": "text" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" },
+        "native": { "type": "object" }
+      }
+    },
+    "ReasoningPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ordinal", "text"],
+      "properties": {
+        "type": { "const": "reasoning" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" },
+        "signature": { "type": "string" },
+        "native": { "type": "object" },
+        "completed_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ArtifactRefPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ordinal", "artifact_id", "uri", "mime_type", "byte_length", "preview"],
+      "properties": {
+        "type": { "const": "artifact_ref" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "artifact_id": { "type": "string", "minLength": 1 },
+        "uri": { "type": "string", "minLength": 1 },
+        "mime_type": { "type": "string", "minLength": 1 },
+        "byte_length": { "type": "integer", "minimum": 0 },
+        "line_count": { "type": "integer", "minimum": 0 },
+        "preview": { "type": "string" }
+      }
+    },
+    "SystemReminderPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ordinal", "source", "text"],
+      "properties": {
+        "type": { "const": "system_reminder" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "source": {
+          "type": "string",
+          "enum": [
+            "runtime_clock",
+            "mode_change",
+            "file_change",
+            "verification_feedback",
+            "doom_loop_warning",
+            "constraints_locked",
+            "last_step_wrapup",
+            "background_result"
+          ]
+        },
+        "text": { "type": "string", "minLength": 1 },
+        "metadata": { "type": "object" }
+      }
+    },
+    "ToolDeltaPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "ordinal", "added", "removed"],
+      "properties": {
+        "type": { "const": "tool_delta" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "added": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "schema_hash", "definition_ref"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "schema_hash": { "type": "string", "minLength": 1 },
+              "definition_ref": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "ToolState": {
+      "oneOf": [
+        {
+          "title": "Streaming",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "raw_input"],
+          "properties": {
+            "status": { "const": "streaming" },
+            "raw_input": { "type": "string" }
+          }
+        },
+        {
+          "title": "AwaitingApproval",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "input", "approval_id", "reason", "policy_version"],
+          "properties": {
+            "status": { "const": "awaiting_approval" },
+            "input": { "type": "object" },
+            "approval_id": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string" },
+            "policy_version": { "type": ["string", "integer"] },
+            "payload_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
+        {
+          "title": "Running",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "input", "intent_event_seq"],
+          "properties": {
+            "status": { "const": "running" },
+            "input": { "type": "object" },
+            "intent_event_seq": { "type": "integer", "minimum": 1 },
+            "metadata": { "type": "object" },
+            "durable_handle": {}
+          }
+        },
+        {
+          "title": "Completed",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "input", "content"],
+          "properties": {
+            "status": { "const": "completed" },
+            "input": { "type": "object" },
+            "content": { "type": "string" },
+            "artifact_ref": { "type": "string" },
+            "metadata": { "type": "object" }
+          }
+        },
+        {
+          "title": "Error",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "input", "error"],
+          "properties": {
+            "status": { "const": "error" },
+            "input": { "type": "object" },
+            "error": { "$ref": "#/$defs/KernelError" },
+            "content": { "type": "string" },
+            "metadata": { "type": "object" }
+          }
+        },
+        {
+          "title": "UnknownOutcome",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "input", "intent_event_seq", "reason", "reconciliation_hint"],
+          "properties": {
+            "status": { "const": "unknown_outcome" },
+            "input": { "type": "object" },
+            "intent_event_seq": { "type": "integer", "minimum": 1 },
+            "reason": {
+              "type": "string",
+              "enum": ["process_crash", "transport_lost", "timeout_uncertain"]
+            },
+            "reconciliation_hint": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "ToolPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "ordinal",
+        "call_id",
+        "name",
+        "idempotency_key",
+        "side_effect_level",
+        "state",
+        "created_at"
+      ],
+      "properties": {
+        "type": { "const": "tool" },
+        "ordinal": { "type": "integer", "minimum": 0 },
+        "call_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "idempotency_key": { "type": "string", "minLength": 1 },
+        "side_effect_level": {
+          "type": "string",
+          "enum": ["read_only", "mutating", "external", "destructive"]
+        },
+        "provider_executed": { "type": "boolean", "default": false },
+        "state": { "$ref": "#/$defs/ToolState" },
+        "created_at": { "type": "integer", "minimum": 0 },
+        "ran_at": { "type": "integer", "minimum": 0 },
+        "completed_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MessagePart": {
+      "oneOf": [
+        { "$ref": "#/$defs/TextPart" },
+        { "$ref": "#/$defs/ReasoningPart" },
+        { "$ref": "#/$defs/ToolPart" },
+        { "$ref": "#/$defs/ArtifactRefPart" },
+        { "$ref": "#/$defs/SystemReminderPart" },
+        { "$ref": "#/$defs/ToolDeltaPart" }
+      ]
+    },
+    "SessionMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "session_id", "scope", "seq", "role", "parts", "created_at"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^msg_[A-Za-z0-9_-]+$" },
+        "session_id": { "type": "string", "pattern": "^ses_[A-Za-z0-9_-]+$" },
+        "scope": { "$ref": "#/$defs/TenantScope" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "parent_id": { "type": ["string", "null"] },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant", "system", "synthetic", "compaction", "idle"]
+        },
+        "parts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MessagePart" }
+        },
+        "finish_reason": {
+          "type": "string",
+          "enum": ["stop", "tool_calls", "length", "content_filter", "error", "aborted", "unknown"]
+        },
+        "usage": { "$ref": "#/$defs/TokenUsage" },
+        "compaction_meta": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["covered_through_seq", "strategy", "artifact_refs"],
+          "properties": {
+            "covered_through_seq": { "type": "integer", "minimum": 0 },
+            "strategy": { "type": "string", "enum": ["llm_summary", "deterministic_basic"] },
+            "artifact_refs": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "display_only": { "type": "boolean", "default": false },
+        "error": { "$ref": "#/$defs/KernelError" },
+        "created_at": { "type": "integer", "minimum": 0 },
+        "first_token_at": { "type": "integer", "minimum": 0 },
+        "completed_at": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/SessionRecord" },
+    { "$ref": "#/$defs/SessionMessage" },
+    { "$ref": "#/$defs/MessagePart" }
+  ]
+}

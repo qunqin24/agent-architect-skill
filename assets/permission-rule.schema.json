@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-foundation-skill.local/assets/permission-rule.schema.json",
+  "title": "Permission Rule and Approval Binding Schema",
+  "description": "Schema for layered permission rules (policy/session/persistent), lattice evaluation (deny > ask > allow), argument/path constraints, and cryptographic approval payload binding.",
+  "$defs": {
+    "PermissionAction": {
+      "type": "string",
+      "enum": ["allow", "deny", "ask"]
+    },
+    "PermissionScope": {
+      "type": "string",
+      "enum": ["policy", "session", "persistent"]
+    },
+    "Constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resource_pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Glob (default), 'prefix:<cmd>', or 'regex:<expr>' matched against canonicalized resources."
+        },
+        "case_insensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "allowed_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "denied_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "restrict_to_workspace": {
+          "type": "boolean",
+          "default": true
+        },
+        "allowed_domains": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "arg_constraints": {
+          "type": "object",
+          "description": "Optional field-level constraints (e.g. max_amount, allowed_enum) evaluated by code.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "equals": {},
+              "in": { "type": "array" },
+              "not_in": { "type": "array" },
+              "max_number": { "type": "number" },
+              "min_number": { "type": "number" },
+              "regex": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "ApprovalBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "session_id",
+        "tool_call_id",
+        "tool_name",
+        "payload_hash",
+        "policy_version",
+        "actor_id",
+        "scope",
+        "expires_at"
+      ],
+      "properties": {
+        "approval_id": { "type": "string", "pattern": "^apr_[A-Za-z0-9_-]+$" },
+        "session_id": { "type": "string", "minLength": 1 },
+        "tool_call_id": { "type": "string", "minLength": 1 },
+        "tool_name": { "type": "string", "minLength": 1 },
+        "resources": { "type": "array", "items": { "type": "string" } },
+        "payload_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 of canonical JSON({tool_name, normalized_args, resolved_resources, policy_version})."
+        },
+        "policy_version": { "type": "integer", "minimum": 1 },
+        "requirement_version": { "type": "integer", "minimum": 1 },
+        "actor_id": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string", "enum": ["once", "session", "persistent"] },
+        "explicit_only": { "type": "boolean", "default": false },
+        "expires_at": { "type": "integer", "minimum": 0 },
+        "resolved_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PermissionRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "scope",
+        "action",
+        "tool_pattern",
+        "priority",
+        "policy_version"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "scope": { "$ref": "#/$defs/PermissionScope" },
+        "source": {
+          "type": "string",
+          "enum": ["managed", "default", "agent", "session", "saved_approval"],
+          "description": "managed deny is immutable; saved_approval is fallback-only (resolves ask, never overrides deny/allow)."
+        },
+        "action": { "$ref": "#/$defs/PermissionAction" },
+        "tool_pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact tool name or glob pattern. '*' cannot allow explicit_only tools."
+        },
+        "constraints": { "$ref": "#/$defs/Constraint" },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Higher value wins within the same override layer; ties resolve by lattice deny > ask > allow."
+        },
+        "immutable": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, lower scopes cannot override this rule (typically set on managed deny rules)."
+        },
+        "explicit_only": {
+          "type": "boolean",
+          "default": false
+        },
+        "policy_version": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string" },
+        "approval_binding": { "$ref": "#/$defs/ApprovalBinding" },
+        "expires_at": { "type": ["integer", "null"], "minimum": 0 },
+        "created_at": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/PermissionRule" },
+    { "$ref": "#/$defs/ApprovalBinding" }
+  ]
+}

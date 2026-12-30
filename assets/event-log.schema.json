@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-foundation-skill.local/assets/event-log.schema.json",
+  "title": "Append-Only Event Log Envelope Schema",
+  "description": "Standard envelope and core event type catalog for the append-only Agent event log, supporting crash recovery, fencing tokens, streaming resume by seq, and observability.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "seq",
+    "session_id",
+    "turn_id",
+    "timestamp",
+    "fencing_token",
+    "type",
+    "payload"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^evt_[A-Za-z0-9_-]+$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Strictly monotonic per-session sequence number used for ordering and SSE/WS reconnect resume."
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Turn/run identifier correlating spans and tool calls (maps to OTel trace/span)."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenant_id", "user_id", "workspace_id"],
+      "properties": {
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "user_id": { "type": "string", "minLength": 1 },
+        "workspace_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix epoch milliseconds."
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonic lease token validated by StorageAdapter on write to prevent split-brain overwrites."
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "causation_id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "session.created",
+        "session.claimed",
+        "session.released",
+        "session.forked",
+        "session.reverted",
+        "input.accepted",
+        "input.steered",
+        "input.queued",
+        "model.request_started",
+        "model.stream_chunk",
+        "model.completed",
+        "model.failed",
+        "tool.input_started",
+        "tool.intent_recorded",
+        "tool.approval_requested",
+        "tool.approval_resolved",
+        "tool.started",
+        "tool.progress",
+        "tool.completed",
+        "tool.failed",
+        "tool.unknown_outcome",
+        "tool.late_receipt",
+        "compaction.started",
+        "compaction.completed",
+        "compaction.failed",
+        "checkpoint.created",
+        "checkpoint.restored",
+        "job.queued",
+        "job.started",
+        "job.completed",
+        "job.failed",
+        "job.cancelled",
+        "job.late_receipt_archived",
+        "schedule.fired",
+        "schedule.skipped_overlap",
+        "ask_user.requested",
+        "ask_user.resolved",
+        "secret.requested",
+        "secret.provided",
+        "memory.write_attempted",
+        "memory.invalidated",
+        "artifact.stored",
+        "hook.before_stop",
+        "eval.trace_recorded",
+        "run.completed",
+        "run.paused",
+        "run.failed",
+        "run.cancelled"
+      ]
+    },
+    "payload": {
+      "type": "object",
+      "description": "Event-specific redacted JSON payload. MUST NEVER contain plaintext secrets or credentials."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "tool.intent_recorded" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["call_id", "name", "idempotency_key", "side_effect_level", "canonical_args_hash"],
+            "properties": {
+              "call_id": { "type": "string" },
+              "name": { "type": "string" },
+              "idempotency_key": { "type": "string" },
+              "side_effect_level": { "type": "string", "enum": ["read_only", "mutating", "external", "destructive"] },
+              "canonical_args_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "tool.approval_requested" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["approval_id", "call_id", "tool_name", "payload_hash", "policy_version", "expires_at"],
+            "properties": {
+              "approval_id": { "type": "string" },
+              "call_id": { "type": "string" },
+              "tool_name": { "type": "string" },
+              "payload_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "policy_version": { "type": "integer", "minimum": 1 },
+              "expires_at": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "compaction.completed" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["strategy", "covered_through_seq"],
+            "properties": {
+              "strategy": { "type": "string", "enum": ["stage1_prune_only", "llm_summary", "deterministic_basic"] },
+              "covered_through_seq": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "secret.provided" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["secret_ref", "name"],
+            "not": {
+              "anyOf": [
+                { "required": ["value"] },
+                { "required": ["secret"] },
+                { "required": ["plaintext"] }
+              ]
+            },
+            "properties": {
+              "secret_ref": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
