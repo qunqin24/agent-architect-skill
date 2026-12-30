@@ -4,6 +4,22 @@
 
 无论你使用 TypeScript、Python、Go、Rust 还是 Java，无论驱动开发的模型是顶级旗舰还是轻量弱模型，只要让它按本 Skill 逐模块施工，就能稳稳搭出一套零业务耦合的 Agent 内核，并在其上按需叠加任意业务与高阶扩展能力。
 
+## 快速安装
+
+推荐使用 `npx skills` 一键安装（自动识别本仓库中的 `智能体架构师` Skill）：
+
+```bash
+# 安装到当前项目
+npx skills add qunqin24/agent-architect-skill
+
+# 全局安装（所有项目通用）
+npx skills add qunqin24/agent-architect-skill -g
+```
+
+其他使用方式：
+- **手动安装**：将本仓库克隆或复制到对应工具的 `skills/agent-architect/` 目录，在对话中要求按 `SKILL.md` 从零构建、扩展、审计或排查你的 Agent 项目。
+- **仅支持单提示词的环境**：直接读取或粘贴 `SKILL-SINGLE-FILE.md`。
+
 ## 为什么做这套 Skill？
 
 - **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 仅 234 行，负责模式路由（新建 / 扩展 / 审计 / 排错）与能力矩阵导航；施工时每次只读取当前 1 个模块。
@@ -42,11 +58,6 @@
     ├── memory-consolidation-prompt.md                 # 离线记忆归并提示词模板
     └── reviewer-prompt.md                             # 独立审查与校准 Judge 提示词模板
 ```
-
-## 快速使用
-
-- **支持 Skill 目录的编程助手**：将本仓库克隆或复制到对应工具的 `skills/agent-architect/` 目录，在对话中要求按 `SKILL.md` 从零构建、扩展、审计或排查你的 Agent 项目。
-- **仅支持单提示词的环境**：直接读取或粘贴 `SKILL-SINGLE-FILE.md`。
 
 ## License
 
