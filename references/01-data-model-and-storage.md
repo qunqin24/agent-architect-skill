@@ -1,63 +1,88 @@
 # 01. 数据模型与持久化存储（Data Model & Storage）
 
-> **模块定位**：通用 Agent 内核的单一事实来源（Single Source of Truth）。  
-> **前置依赖**：无（第 1 个实现模块）。  
-> **对齐契约**：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。  
+> **模块定位**：通用 Agent 内核的单一事实来源（Single Source of Truth，即所有状态最终都以这里为准，其他地方只是它的副本或缓存）。
+> **前置依赖**：无（第 1 个实现模块）。
+> **对齐契约**：[`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)、[`../assets/event-log.schema.json`](../assets/event-log.schema.json)。
 > **关联模块**：[02 主循环](./02-agent-loop-and-control-flow.md)、[03 上下文与压缩](./03-context-and-compaction.md)、[04 工具与权限](./04-tools-permissions-and-security.md)、[10 检查点与分叉](./10-checkpoints-undo-and-branching.md)、[12 后台任务](./12-background-tasks-routines-and-triggers.md)。
+>
+> **术语速记**：**幂等键（Idempotency Key）**（每次业务操作分配的唯一防重编号，哪怕请求重复发送，对方凭它也只办理一次）；**脑裂（Split-Brain）**（两个进程都以为自己拿着控制权，同时改写同一份数据导致内容互相覆盖）；**租约栅栏令牌（Fencing Token）**（每次进程抢锁分配一个递增编号，旧进程复活后编号过期就会被拒绝写入）；**致命三要素**（同一上下文同时出现“私有敏感数据 + 不可信外部内容 + 对外发送能力”）。
 
 ---
 
 ## 1. 解决的核心问题
 
-在任何需要多轮交互、工具调用或长时间运行的 Agent 系统中，只要不把“会话状态、工具意图、执行结果与运行时事件”建模为可恢复的持久化结构，生产环境一定会遇到以下四类灾难：
+只要 Agent 需要多轮对话、调用工具或长时间运行，就必须把“会话状态、工具意图、执行结果与运行时事件”存进可恢复的数据结构里。如果不这样做，生产环境迟早会撞上以下四类灾难：
 
-1. **流式并发撕裂**：模型流式输出文本、思考块和多个并行工具调用时，各通道并发更新同一条消息。若缺少部件级标识与序号，取消、重试或崩溃会导致半截 JSON 与结果错位。
-2. **副作用盲目重跑**：进程在外部 API 调用途中 OOM 或重启，日志只记录了“完成的结果”而未记录“发起前的意图”。恢复时无法区分“未执行”与“已执行但未回写”，重放会导致重复扣款、重复发邮件或重复删除文件。
-3. **上下文与日志耦合**：一旦把压缩（Compaction）或裁剪当作对原始消息表的原地删除，就永久丢失审计轨迹、故障复盘证据和回退/分叉能力。
-4. **租户与并发越界**：多用户、多工作区共享同一存储时，缺少强制作用域键和写前认领（write-ahead claim）/ 租约栅栏（fencing token），会出现跨租户泄漏与双进程同时驱动同一会话的脑裂写入。
+1. **流式并发撕裂**：模型一边分段吐出文字和思考过程（流式输出），一边并行发起多个工具调用，各路数据会同时改写同一条消息。如果缺少部件级编号与顺序控制，用户点取消、系统重试或进程崩溃时，就会出现半截 JSON 和结果张冠李戴。
+2. **副作用盲目重跑**：进程刚调用完支付或发邮件接口（这类会真实改变外部世界的操作称为“副作用”），还没来得及把结果写回数据库，就因为内存耗尽（OOM，Out of Memory）被强杀重启。如果日志只记了“完成的结果”，没记“动手前的意图”，重启后系统根本分不清刚才到底是“没发出去”还是“发出去了但没记下来”，一重放就会重复扣款、重复退款或重复发信。
+3. **上下文与日志耦合**：如果为了省空间，在上下文压缩（Compaction，即对话太长时把旧内容浓缩成摘要）时直接删改原始消息表，就会永久丢失审计轨迹、排障证据，以及撤销回退/分叉的能力。
+4. **租户与并发越界**：不同公司或用户（租户）共用一套存储时，如果不强制带上隔离作用域，也不做写前认领（Write-Ahead Claim，干活前先上锁占位）和租约栅栏令牌（Fencing Token），就会发生跨租户串号，以及两个进程同时改写同一会话的脑裂写入（Split-Brain）。
 
-**何时必须读本模块**：构建任意持久化 Agent 内核、多轮工具调用、人工审批暂停恢复、断点续跑、多租户 SaaS 或需要可审计轨迹的系统。
+举个例子：你做了一个帮客户处理订单退款的客服 Agent。某天服务器在调用支付接口发出退款请求 0.5 秒后突然重启，但数据库里只记了“用户申请退款”，没有任何“我正准备调退款接口”和对应请求编号的记录。重启后的程序以为这笔退款还没发起，又调用了一次退款接口——结果客户收到双倍退款，而且你翻遍数据库也查不出第一笔退款是什么时候发出去的。
 
-**不适用场景**：无工具、无状态、单次 `prompt -> completion` API 调用。
+**何时必须读本模块**：构建任意持久化 Agent 内核、多轮工具调用、人工审批暂停与恢复、断点续跑、多租户 SaaS（软件即服务），或需要可审计轨迹的系统。
+
+**不适用场景**：无工具、无状态、单次 `请求 -> 回答` 的一次性 API 调用。
 
 ---
 
 ## 2. 为什么这么设计
 
-### 2.1 三层模型（`Session → Message → Part`）而非扁平 `content: string`
-- **朴素方案如何失败**：早期实现常把消息存成 `{ role, content: string, tool_calls? }` 并在整轮完成后一次性写入数据库。OpenCode v2 源码（`publish-stream-event.ts`）明确指出：流式 Provider 循环与并行工具执行器会同时写入同一步骤；扁平消息既无法表达推理块的厂商原生签名（`native`）、流式未闭合的参数片段（`rawInput`）和执行中进度（`metadata`），也无法在崩溃时定位到**具体哪一个工具调用**仍停留在执行中。
-- **一线工程依据**：OpenCode v2 采用 SQLite `session_v2 → session_message → session_part` 三层关系模型（并配套 `session_inbox` 与 `tool_state`/`tool_blob`），以 `(session_id, seq)` 单调递增保证消息有序、以 `(message_id, ordinal)` 保证部件有序；Pi 的 JSONL v3 则在每条 entry 上引入 `id / parentId` 形成无损树形结构，并把仅持久化不入上下文的 `custom` 与进入上下文的 `custom_message` 严格分离。
-- **本内核设计**：统一采纳 `Session → Message → Part` 三层结构，并在 `Message` 上保留可选的 `parent_id` 以无缝兼容分支与分叉（详见 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）。
+接着上面那个退款客服的例子，看看稳妥的做法应该怎么存数据：它不会等钱退出去才记账，而是**先记下“准备给订单 123 退款”的意图 → 附上唯一防重编号（幂等键）发给支付接口 → 每一步都往不可涂改的流水账本末尾追加（只追加日志）→ 给当前干活的进程发一个递增的占锁编号（租约令牌）**。哪怕进程刚发出请求就崩溃重启，接手的进程只要翻开流水账，就知道这笔退款已经记过意图但结果未知，绝不会盲目再退一次。
 
-### 2.2 工具状态机扩展与 Intent-Before-Action（写前意图持久化）
-- **事实校准**：OpenCode v2 当前源码的 `ToolState` 为四态：`streaming → running → completed | error`（`running.data` 用于保存持久句柄以便重启续等）。
-- **为什么本内核扩为六态**：通用生产内核必须同时覆盖**人工审批暂停**与**崩溃后结果不确定**两种关键场景，否则弱模型或业务层容易把挂起审批误标为 `error`，或在恢复时静默重跑副作用工具。因此本规格定义：
-  `streaming → awaiting_approval → running → completed | error | unknown_outcome`（其中 `awaiting_approval` 仅在需审批时经过，不需审批可从 `streaming` 在写前落盘后直接进入 `running`）。
-- **一线工程依据**：
-  - OpenCode v2（`step.ts`）在 fork 本地工具执行之前，必须先 `await publisher.publish(tool-call)` 完成持久化；启动运行前通过写前认领（write-ahead claim）将 `time_suspended` 与 `Execution.Started` 放在同一事务中提交。
-  - `muratcankoylan/Agent-Skills-for-Context-Engineering` 的 `runtime-continuity` 强调：调用外部操作前必须持久化意图；部分成功的批次逐项核对，仅恢复剩余项；结果未知时，**仅当目标方幂等保证同时覆盖同一请求、同一账号、最晚到达的重试及其下游影响时**，才允许重试；补偿操作必须单独授权。
-  - Anthropic 的 Claude Managed Agents 实践也指出：应把模型 Harness、执行沙箱与会话事件日志解耦，使任何一层可独立故障与替换。
+### 2.1 三层模型（`Session → Message → Part`）而非扁平 `content: string`
+
+- **朴素方案为什么会失败**：早期做法常把一条消息存成 `{ role, content: string, tool_calls? }`，等一整轮全部跑完才一次性落库。但在流式输出和并行工具调用场景里，模型流通道和工具执行器会同时往同一步骤写数据。扁平字符串既装不下思考块的原生元数据与加密签名（用来证明这段思考过程确实是模型自己之前生成的）、流式还没传完的半截参数（`raw_input`）、执行中的进度（`metadata`），也无法在崩溃后精准定位到**具体哪一个工具调用**还卡在半路。
+- **工程依据**：采用 `Session → Message → Part` 三层结构（配套收件箱表与工具状态/大对象表），用 `(session_id, seq)` 严格递增保证消息顺序，用 `(message_id, ordinal)`（`ordinal` 是消息内部部件从 0 开始的顺序号）保证部件顺序。同时在 `Message` 上保留可选的 `parent_id`（指向上一条消息的 ID），就能天然形成无损的树形分支结构；并把“只持久化、不发给模型”的记录与“要进入模型上下文”的记录严格分开。
+- **本内核设计**：统一采用 `Session → Message → Part` 三层结构，并在 `Message` 上保留 `parent_id`，无缝支撑后续的撤销与分叉（详见 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）。
+
+### 2.2 工具状态机扩展为六态与写前意图持久化（Intent-Before-Action）
+
+- **四态方案的历史局限**：较简洁的实现通常只给工具状态建模四态：`streaming → running → completed | error`（其中 `running` 携带持久句柄，即用来重启后继续查询后台任务状态的编号凭证）。但在真实生产环境里，这样容易出两个问题：把“等待人工审批”误标成报错 `error`，以及崩溃后对“不知道成没成功”的外部操作默默重跑。
+- **为什么本内核扩为六态**：在四态基础上显式补充**人工审批挂起**和**结果不确定**两种状态，形成：
+
+```text
+streaming ──► awaiting_approval（仅需审批时）──► running ──► completed
+    │                                                │
+    ├──► error（校验失败 / 截断 / 取消）              ├──► error（确定性失败 / 取消）
+    └───────────────────────► running（免审批）       └──► unknown_outcome ──► 对账后转终态
+```
+
+- **工程依据**：
+  - 在真正启动本地或外部工具之前，必须先把工具调用记录落盘；启动整轮运行时，把“挂起状态更新”和“执行开始记录”放进同一个数据库事务（打包成“要么全成功、要么全撤销”的一次写入）里提交。
+  - 执行外部操作前必须先持久化意图（Intent-Before-Action）。如果一个批次只成功了一部分，要逐项核对，只补做剩余项。当结果未知时，**只有当目标系统的幂等保证同时覆盖“同一请求、同一账号、最晚到达的重试及其下游影响”时**，才允许重试；任何补偿/冲正（反向撤销已入账操作）操作必须单独授权。
+  - 应把模型驱动循环（Harness）、执行沙箱（隔离运行命令或代码的受限环境）和会话事件日志三层解耦，让每一层都能独立替换、独立容错，而不是绑死在一起。
 
 ### 2.3 只追加事件日志（Append-Only Event Log）与投影分离
-- **朴素方案如何失败**：直接 `UPDATE messages SET content = ...` 原地改写，既丢失状态跃迁顺序，又在压缩或回退后毁掉取证日志。
-- **一线工程依据**：Codex 采用 JSONL rollout（只追加）+ SQLite 双轨存储，并把 SQLite 拆成 6+ 个独立迁移器且刻意设置 `ignore_missing: true`，允许旧版本二进制打开新版本已迁移的数据库而不锁死客户端；Pi 使用 `context_edit` 只追加地替换或隐藏上下文内容，绝不删除历史 entry；X 平台一线共识（Lance Martin 等）强调“原始会话事件日志永不因压缩而删除”。
-- **权衡取舍**：只追加日志写入放大略高于原地更新，但通过 **100ms 流式 Delta 合并落盘** + **物化投影表（`session_message` / `session_part`）** + **冷归档分片**，即可兼顾审计无损与查询性能。
+
+- **朴素方案为什么会失败**：直接执行 `UPDATE messages SET content = ...` 原地改写，会弄丢状态变化的先后顺序；压缩时如果再顺手删掉旧消息，取证日志就彻底没了。
+- **工程依据**：采用只追加事件日志（Append-Only，只往末尾加记录、绝不原地修改或删除）与查询视图分离的做法。数据库迁移也建议拆成 6 个以上按领域划分的独立迁移器（升级表结构的脚本），并允许忽略缺失迁移（`ignore_missing: true`），这样旧版本程序偶尔打开新版本数据库时不会直接锁死。上下文编辑或隐藏只追加标记记录，绝不物理删除原始历史。
+- **权衡取舍**：只追加日志的写入量会比原地覆盖略高，但只要配合三招就能兼顾无损审计与查询速度：
+  - **100ms 流式增量合并刷盘**（减少数据库反复写入的开销）
+  - **物化投影表（Projection）**（单独维护一份“当前最新状态快照表”，供日常快速查询）
+  - **冷归档分片**（很久以前的日志定期归档，不影响热数据性能）
 
 ### 2.4 存储选型与租约/并发控制
-- **选型原则**：不绑定特定云厂商或 DB 产品，通过 `StorageAdapter` 抽象屏蔽 SQLite、Postgres 与 JSONL。
-- **单会话串行与租约栅栏**：OpenClaw 实践与本内核不变量都要求同一 `session_id` 串行执行。在多实例部署中，仅靠进程内内存锁无法防止重平衡/GC 停顿造成的双写脑裂。吸收 `hosted-agents` 经验：进程持有的租约（lease）必须在每次权威写入时携带单调递增的 `fencing_token`（或 `lease_epoch`），存储层原子校验不匹配即拒绝写入。
+
+- **选型原则**：不绑定特定云服务商或数据库产品，统一通过 `StorageAdapter`（统一存储适配层）屏蔽轻量单机数据库 SQLite、服务端数据库 PostgreSQL 和纯文本日志 JSONL（每行一条独立 JSON）。
+- **单会话串行与租约栅栏**：同一 `session_id` 同一时刻只允许一个执行者推进。在多实例部署时，单靠进程内存里的锁（`mutex`）挡不住垃圾回收（GC，程序暂停清理内存）卡顿或节点重平衡造成的双写脑裂。因此，进程拿到的租约（lease）必须在每次权威写入时带上单调递增的 `fencing_token`（租约栅栏令牌），存储层做原子校验（校验与写入捆绑成不可分割的一步），一旦编号对不上就立即拒绝写入。
 
 ---
 
 ## 3. 最优实现方案
 
-### 3.1 作用域隔离与核心实体（对齐 `../assets/session-message-part.schema.json`）
+### 3.1 作用域隔离与核心实体
+
+> **契约对齐说明**：
+> - 下方伪代码中 `ToolPart.side_effect_level` 简写为 `read` / `write`，在正式 JSON Schema（`session-message-part.schema.json`、`event-log.schema.json`、`tool-def.schema.json`）中对应 `read_only` / `mutating`。
+> - 下方 `EventEnvelope.event_seq` 在 `event-log.schema.json` 中对应字段名为 `seq`，均表示同一会话内从 1 开始严格递增的事件序号。
+> - `session-message-part.schema.json` 中的 `MessagePart` 还包含 `SystemReminderPart`（`system_reminder`），用于向末尾追加系统提醒，不破坏前面的前缀缓存（KV-Cache，即复用已计算的前文结果）。
 
 ```ts
 // 所有存储读写都必须显式携带 TenantScope，禁止使用全局隐式单例
 export interface TenantScope {
   tenant_id: string;        // 必填；单租户可固定为 "default"
-  user_id: string;          // 必填；用户/主体稳定 ID（严禁靠名称相似度判断归属）
+  user_id: string;          // 必填；用户/主体稳定 ID（严禁靠名字相似度判断归属）
   workspace_id: string;     // 必填；项目/工作区隔离键
 }
 
@@ -70,7 +95,7 @@ export interface TokenUsage {
 }
 
 export interface SessionRecord {
-  id: string;               // 单调可排序 ID，如 "ses_<uuidv7/ulid>"
+  id: string;               // 按时间有序生成的唯一 ID，如 "ses_<uuidv7/ulid>"
   scope: TenantScope;
   parent_session_id?: string | null;   // 子 Agent 归属
   fork_from?: { session_id: string; boundary_seq: number } | null;
@@ -81,14 +106,14 @@ export interface SessionRecord {
   active_claim?: {
     owner_id: string;
     fencing_token: number;  // 每次获取认领单调递增
-    claimed_at: number;     // epoch ms
+    claimed_at: number;     // epoch ms（Unix 毫秒时间戳）
     lease_expires_at: number;
     run_id: string;
   } | null;
-  doorbell: boolean;        // 持久布尔门铃：合并并发唤醒信号（借鉴 OpenCode SessionDoorbell）
+  doorbell: boolean;        // 持久布尔门铃：把短时间内的多次唤醒信号合并成一次
   last_seq: number;         // 当前已提交的最大消息 seq
   last_event_seq: number;   // 当前已提交的最大事件 event_seq
-  taint_flags: Array<"read_private" | "saw_untrusted">;
+  taint_flags: Array<"read_private" | "saw_untrusted">; // 污点标记：供安全层判断致命三要素
   usage_totals: TokenUsage & { cost_usd: number };
   created_at: number;
   updated_at: number;
@@ -101,7 +126,7 @@ export interface SessionMessage {
   session_id: string;
   scope: TenantScope;
   seq: number;              // (session_id, seq) 唯一且严格递增
-  parent_id?: string | null;// 启用树形分支时必填（借鉴 Pi JSONL v3）
+  parent_id?: string | null;// 启用树形分支时必填
   role: MessageRole;
   parts: MessagePart[];
   // 仅当 role == "assistant"
@@ -113,7 +138,7 @@ export interface SessionMessage {
     strategy: "llm_summary" | "deterministic_basic";
     artifact_refs: string[];
   };
-  display_only?: boolean;   // 仅 UI 展示、不发给 LLM（借鉴 Cline / Pi custom）
+  display_only?: boolean;   // 仅界面展示、不发给大模型
   error?: KernelError;
   created_at: number;
   first_token_at?: number;
@@ -126,14 +151,14 @@ export interface TextPart {
   type: "text";
   ordinal: number;
   text: string;
-  native?: Record<string, unknown>; // 厂商私有元数据仅透传，内核不解析
+  native?: Record<string, unknown>; // 模型服务私有元数据，内核只透传不解析
 }
 
 export interface ReasoningPart {
   type: "reasoning";
   ordinal: number;
   text: string;
-  signature?: string;       // 思考块回传签名；网关拒空签名时由适配层处理
+  signature?: string;       // 带加密签名的思考块回传字段；网关拒空签名时由适配层处理
   native?: Record<string, unknown>;
   completed_at?: number;
 }
@@ -150,7 +175,7 @@ export interface ArtifactRefPart {
 }
 
 export interface ToolDeltaPart {
-  type: "tool_delta";       // 动态工具增删差分（保 KV-Cache）
+  type: "tool_delta";       // 动态工具增删记录（不改开头总表，保护 KV-Cache 前缀）
   ordinal: number;
   added: Array<{ name: string; schema_hash: string; definition_ref: string }>;
   removed: string[];
@@ -161,9 +186,9 @@ export interface ToolPart {
   ordinal: number;
   call_id: string;          // (session_id, call_id) 唯一
   name: string;
-  idempotency_key: string;  // 稳定哈希：hash(session_id, call_id, canonical_args)
+  idempotency_key: string;  // 幂等键：hash(session_id, call_id, canonical_args 规范化参数)
   side_effect_level: "read" | "write" | "external" | "destructive";
-  provider_executed?: boolean; // 托管工具由远端 Provider 直接执行
+  provider_executed?: boolean; // 由远端模型服务托管直接执行的工具
   state: ToolState;
   created_at: number;
   ran_at?: number;
@@ -179,10 +204,10 @@ export type ToolState =
   | { status: "unknown_outcome"; input: Record<string, unknown>; intent_event_seq: number; reason: "process_crash" | "transport_lost" | "timeout_uncertain"; reconciliation_hint: string };
 
 export interface KernelError {
-  code: string;             // 例如 "unknown_tool" | "invalid_args" | "permission_denied" | "timeout" | "length_truncated" | "aborted"
+  code: string;             // 如 "unknown_tool" | "invalid_args" | "permission_denied" | "timeout" | "length_truncated" | "aborted"
   message: string;
   retryable: boolean;
-  input_excerpt?: string;   // 最多 2048 字符，供模型修正 malformed JSON
+  input_excerpt?: string;   // 最多 2048 字符，供模型修正畸形 JSON
 }
 ```
 
@@ -204,20 +229,22 @@ stateDiagram-v2
 ```
 
 **强不变量检查（违反即抛 `StateInvariantError` 并拒绝落盘）**：
-1. 任何进入 `running` 的转移，**必须**已在同一或前置事务中写入 `tool.intent_recorded` 事件（`intent_event_seq` 非空），绝不允许先调用外部工具再写日志。
-2. 同一 `call_id` 收到重复的 `tool_call`（已在 `running`/`completed`/`error`/`unknown_outcome`）必须拒绝再次执行（防双执行）；流式阶段未收到 delta 前重复收到 `tool_input_start` 且 `name` 相同则幂等忽略，`name` 变化直接报错。
-3. 流式阶段 `tool_input_delta` 先在内存拼接，按 **100ms 间隔批量刷盘**；遇到新块 `start`、审批暂停、`tool_call` 闭合或 `finish` 事件前，必须先同步 `flush_pending_deltas()`，防止块顺序颠倒。
-4. `completed` 或 `error` 为终态（`unknown_outcome` 仅允许通过**显式对账**转为终态）。迟到的 `error` 在 `completed` 后静默忽略；迟到的 `completed` 在 `error` 后仅记录审计事件 `tool.late_receipt`，绝不复活已取消目标（吸收 `mid-run-steering`）。
-5. 同一条 `assistant` 消息含多个 `ToolPart` 且其中一个命中 `awaiting_approval` 时，不得丢弃其余兄弟 `ToolPart`：其余兄弟保持 `streaming` 已闭合状态或登记为挂起待执行队列，待审批结算后补齐全部 `call_id` 的结果，严格维护 `tool_call/tool_result` 配对。
 
-### 3.3 只追加事件日志契约（对齐 `../assets/event-log.schema.json`）
+1. **先记意图再启动**：任何进入 `running` 的状态转换，**必须**已在同一事务或前置事务中写入 `tool.intent_recorded` 事件（`intent_event_seq` 非空），绝不允许先调外部工具再补记日志。
+2. **拒绝重复执行**：同一 `call_id` 如果已经在 `running` / `completed` / `error` / `unknown_outcome`，再次收到 `tool_call` 必须拒绝执行（防止双执行）；流式阶段还没收到参数碎片前，若重复收到相同 `name` 的 `tool_input_start` 则幂等忽略，但 `name` 变了就直接报错。
+3. **流式 100ms 批量刷盘**：流式接收 `tool_input_delta` 时先在内存里拼接，按 **100ms 间隔批量写入存储**；但只要遇到新块 `start`、审批暂停、`tool_call` 闭合或 `finish` 事件，必须先同步调用 `flush_pending_deltas()`，防止顺序错乱。
+4. **终态不可逆、迟到回执不复活**：`completed` 和 `error` 是终态（`unknown_outcome` 只能通过**显式对账**转成终态）。`completed` 之后才到的 `error` 静默忽略；`error` 之后才到的 `completed` 只记一条审计事件 `tool.late_receipt`，绝不能把已取消的目标重新改回成功。
+5. **多工具批次不能丢兄弟**：同一条 `assistant` 消息包含多个 `ToolPart`，只要其中一个进入 `awaiting_approval`，其他兄弟 `ToolPart` 不能直接丢弃——应保持已闭合状态或登记进待执行队列，等审批结束后补齐所有 `call_id` 的结果，严格维护 `tool_call/tool_result` 一一配对。
+
+### 3.3 只追加事件日志契约
 
 ```ts
 export interface EventEnvelope<TPayload = Record<string, unknown>> {
   event_id: string; event_seq: number; session_id: string; run_id: string;
   scope: TenantScope; type: EventType;
   fencing_token: number;    // 写入时由 StorageAdapter 校验等于当前 active_claim.fencing_token
-  schema_version: 1; timestamp: number; causation_id?: string;
+  schema_version: 1; timestamp: number;
+  causation_id?: string;    // 因果链 ID：记录由哪次调用或事件触发
   payload: TPayload;
 }
 
@@ -250,20 +277,20 @@ function begin_tool_execution(ctx, tool_part, validated_input):
       name: tool_part.name,
       idempotency_key: tool_part.idempotency_key,
       side_effect_level: tool_part.side_effect_level,
-      canonical_args_hash: sha256(canonical_json(validated_input)),
-      input_snapshot: redact_secrets(validated_input)
+      canonical_args_hash: sha256(canonical_json(validated_input)), // 固定键序后算指纹
+      input_snapshot: redact_secrets(validated_input)               // 先脱敏再落盘
     }
   )
   // 关键：event_log 与 part 投影必须在同一事务提交！
   tx = storage.begin_transaction(ctx.scope)
   saved = tx.append_event_fenced(intent_event)
   tx.upsert_tool_part(ctx.session_id, tool_part.call_id, { status: "running", input: validated_input, intent_event_seq: saved.event_seq })
-  tx.commit()   // commit 成功后，外部副作用才被允许触发！
+  tx.commit()   // 只有 commit 成功后，才允许真正触发外部副作用！
   return saved.event_seq
 
 // === 2. 进程重启/崩溃恢复扫描 ===
 function recover_session(scope, session_id, new_owner_id):
-  claim = storage.acquire_claim_with_fencing(scope, session_id, new_owner_id, ttl_ms=60_000)
+  claim = storage.acquire_claim_with_fencing(scope, session_id, new_owner_id, ttl_ms=60_000) // 租约有效期 60 秒
   // 1) 从上次确认的投影 + 尾部事件重放，重建最新状态
   session = storage.load_session(scope, session_id)
   unresolved = storage.find_unresolved_tool_parts(scope, session_id)
@@ -273,17 +300,17 @@ function recover_session(scope, session_id, new_owner_id):
       // 审批绝不因重启自动放行，保持挂起等待用户决策
       continue
     if part.state.status == "streaming":
-      // 尚未落盘 intent，外部工具绝未启动；安全标记为可重发错误
+      // 还没落盘 intent，外部工具一定没启动；安全标为可重发错误
       storage.transition_tool_part(scope, session_id, part.call_id, { status: "error", error: { code: "interrupted_before_start", message: "Interrupted before execution; safe to retry.", retryable: true } }, claim.fencing_token)
     if part.state.status == "running":
       if part.side_effect_level == "read" and has_no_external_mutation(part):
         storage.transition_tool_part(scope, session_id, part.call_id, { status: "error", error: { code: "interrupted_readonly", message: "Read-only tool interrupted; safe to retry.", retryable: true } }, claim.fencing_token)
       else:
-        // 有副作用且无结果：严禁静默重跑！标记 unknown_outcome 并写事件
+        // 有副作用且没有结果：严禁静默重跑！标为 unknown_outcome 并写事件
         storage.transition_tool_part(scope, session_id, part.call_id, { status: "unknown_outcome", intent_event_seq: part.state.intent_event_seq, reason: "process_crash", reconciliation_hint: "Verify external state using idempotency_key=" + part.idempotency_key + " before retrying." }, claim.fencing_token)
         storage.append_event_fenced(EventEnvelope(type="tool.unknown_outcome", payload={ call_id: part.call_id }))
 
-  // 若存在 unknown_outcome，暂停自动续跑并向模型/用户显式报告，等待对账或人工确认
+  // 若存在 unknown_outcome，暂停自动续跑并明确报告，等待对账或人工确认
   if any(p.state.status == "unknown_outcome" for p in storage.find_unresolved_tool_parts(scope, session_id)):
     return RecoveryOutcome(action="pause_for_reconciliation")
   if any(p.state.status == "awaiting_approval" for p in storage.find_unresolved_tool_parts(scope, session_id)):
@@ -300,7 +327,7 @@ export interface StorageAdapter {
   renew_claim(scope: TenantScope, session_id: string, claim: Claim, ttl_ms: number): Promise<boolean>;
   release_claim(scope: TenantScope, session_id: string, claim: Claim, next_status: SessionRecord["status"]): Promise<void>;
 
-  // 持久门铃 & 收件箱（原子合并唤醒 + 轮内 steer / 轮后 input 分离）
+  // 持久门铃 & 收件箱（原子合并唤醒 + 轮内纠偏 steer / 轮后新消息 input 分离）
   enqueue_inbox(scope: TenantScope, session_id: string, item: InboxItem): Promise<void>;
   take_inbox(scope: TenantScope, session_id: string, kinds: Array<"steer" | "control" | "input">, limit: number): Promise<InboxItem[]>;
 
@@ -321,11 +348,19 @@ export interface StorageAdapter {
 
 | 后端选型 | 适用场景 | 必须实现的关键机制 | 常见坑与规避 |
 | --- | --- | --- | --- |
-| **SQLite**（WAL 模式） | 本地 CLI、桌面端、单机嵌入式服务 | `PRAGMA journal_mode=WAL; busy_timeout=5000;`；`(session_id, seq)` 与 `(session_id, event_seq)` 唯一索引；参考 Codex 分域迁移器 + `ignore_missing: true` | 忘记开启 `foreign_keys` 或跨网络文件系统放 SQLite；高频 token 逐字写入触发锁竞争（靠 100ms 批量 flush 解决） |
-| **PostgreSQL** | 生产多租户 SaaS、多副本无状态 API | 行级安全（RLS）或强制 `WHERE tenant_id=$1 AND user_id=$2 AND workspace_id=$3`；`fencing_token` 条件 `UPDATE`；事件表按时间/租户分区 | `SELECT ... FOR UPDATE` 持有事务跨 LLM 网络请求（**严禁**！用 `active_claim` 租约代替长事务） |
-| **JSONL**（单文件/目录） | 极简脚本、离线回放、Git 友好本地日志 | 每行一条 JSON + 末尾换行；`fsync` 后返回；独立锁文件（参考 Codex `writer_lock.rs`）；可选 `id/parentId` 树（参考 Pi v3） | 半行写入损坏（恢复时从尾扫描校验 JSON 完整性并保留坏行到 `.corrupt`）；多进程并发追加交错 |
+| **SQLite**（WAL 预写日志模式） | 本地命令行、桌面端、单机嵌入式服务 | `PRAGMA journal_mode=WAL; busy_timeout=5000;`（开预写日志，等锁最多 5 秒）；`(session_id, seq)` 与 `(session_id, event_seq)` 唯一索引；分域拆成 6+ 个独立迁移器并开启 `ignore_missing: true` | 忘记开启 `foreign_keys`，或把 SQLite 放到网络文件系统上；高频 token 逐字落盘导致锁竞争（靠 100ms 批量 flush 解决） |
+| **PostgreSQL** | 生产多租户 SaaS、多副本无状态 API | 行级安全（RLS，数据库自动附加租户条件）或强制 `WHERE tenant_id=$1 AND user_id=$2 AND workspace_id=$3`；`fencing_token` 条件 `UPDATE`；事件表按时间/租户分区 | **严禁**用 `SELECT ... FOR UPDATE` 跨大模型网络请求持有长事务；应改用 `active_claim` 租约 |
+| **JSONL**（单文件/目录） | 极简脚本、离线回放、Git 友好本地日志 | 每行一条 JSON 加末尾换行；调用 `fsync`（强制刷盘）后返回；配套独立写入锁文件；可选 `id/parent_id` 树形引用 | 半行写入损坏（恢复时从尾部扫描校验 JSON，坏行移到 `.corrupt` 保留）；多进程并发追加导致行内容交错 |
 
-**启动顺序不变量**（吸收 `keli-wen` 与 Codex）：CLI、服务端与 SDK 必须共用同一套按依赖排序的启动流程：加载配置 → 校验存储 schema 版本（兼容旧二进制只读/忽略缺失迁移）→ 初始化 `StorageAdapter` → 扫描本节点认领的遗留会话 → 仅在工作区被信任后才挂载扩展/Hooks。
+**启动顺序不变量**：命令行、服务端和 SDK 必须共用同一套按依赖排序的启动流程：
+
+```text
+1. 加载配置
+2. 校验存储 Schema 版本（允许旧版本二进制只读 / 忽略缺失迁移）
+3. 初始化 StorageAdapter
+4. 扫描并恢复本节点认领的遗留会话
+5. 仅在工作区通过信任校验后，才挂载扩展与钩子（Hooks，即在特定时机自动触发的扩展脚本）
+```
 
 ---
 
@@ -334,12 +369,12 @@ export interface StorageAdapter {
 ### 反例（Bad）：扁平消息 + 事后落盘 + 无作用域过滤
 
 ```ts
-// ❌ 1. 无 tenant_id/user_id 隔离，任意 session_id 可越权读取
-// ❌ 2. 工具执行完才写日志，进程崩溃后无法区分"未执行"还是"已扣款未回写"
+// ❌ 1. 没有 tenant_id/user_id 隔离，知道 session_id 就能越权读取
+// ❌ 2. 工具执行完才写日志，崩溃后分不清“没执行”还是“已扣款没记下来”
 // ❌ 3. 直接覆盖 messages 数组，压缩后原始轨迹永久丢失
 async function handleTool(sessionId: string, call: ToolCall) {
   const session = await db.query("SELECT * FROM sessions WHERE id = ?", [sessionId]);
-  const output = await runExternalPaymentAPI(call.arguments); // 崩溃窗口在这里！
+  const output = await runExternalPaymentAPI(call.arguments); // 崩溃窗口就在这里！
   session.messages.push({ role: "tool", content: JSON.stringify(output) });
   await db.query("UPDATE sessions SET messages = ? WHERE id = ?", [JSON.stringify(session.messages), sessionId]);
 }
@@ -349,8 +384,8 @@ async function handleTool(sessionId: string, call: ToolCall) {
 
 ```ts
 // ✅ 1. 所有查询强制携带 TenantScope
-// ✅ 2. 外部副作用前先在事务内落盘 tool.intent_recorded 与 status="running"
-// ✅ 3. fencing_token 防止旧进程/GC 停顿实例覆盖新拥有者状态
+// ✅ 2. 触发外部副作用前，先在同一事务内落盘 tool.intent_recorded 与 status="running"
+// ✅ 3. fencing_token 防止旧进程或 GC 卡顿实例覆盖新拥有者状态
 async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, part: ToolPart) {
   const intentSeq = await storage.with_transaction(scope, async (tx) => {
     const seq = await tx.append_event_fenced(claim.fencing_token, {
@@ -382,52 +417,52 @@ async function handleTool(scope: TenantScope, claim: Claim, sessionId: string, p
 
 ## 5. 分步施工指南
 
-1. **定义核心 Schema 与校验器**：按第 3.1 节实现 `TenantScope`、`SessionRecord`、`SessionMessage`、`MessagePart`、`ToolState`、`EventEnvelope`，并直接复用/校验 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 与 [`../assets/event-log.schema.json`](../assets/event-log.schema.json)。
-2. **实现 `ToolState` 转移函数**：编写纯函数 `transition_tool_state(current, event)`，把第 3.2 节的合法转移矩阵与 `intent_event_seq` 必填校验写成显式断言，非法转移直接抛 `StateInvariantError`。
-3. **实现 `StorageAdapter` 接口与内存参考实现**：先实现 `InMemoryStorageAdapter`（支持事务回滚、租约过期、`fencing_token` 校验、`TenantScope` 过滤、故障注入钩子）用于单元测试。
-4. **实现 100ms 流式 Delta 缓冲器**：实现 `flush_pending_deltas()`，保证首包直发、后续按 100ms 合并刷盘，并在新块 `start` / `tool_call` / `finish` 前强制 flush。
-5. **实现 `begin_tool_execution` 与 `recover_session`**：按第 3.4 节完成写前意图落盘与启动崩溃扫描，确保 `unknown_outcome` 绝不触发静默重跑。
-6. **实现首个持久化后端**：本地项目优先 SQLite WAL（参考 Codex 分域迁移 + `ignore_missing: true`）或 JSONL；多租户服务端优先 Postgres。确保同一套 `StorageAdapter` 契约测试在内存后端与真实后端上全部通过。
+1. **定义核心 Schema 与校验器**：按第 3.1 节实现 `TenantScope`、`SessionRecord`、`SessionMessage`、`MessagePart`、`ToolState`、`EventEnvelope`，并直接对齐校验 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 与 [`../assets/event-log.schema.json`](../assets/event-log.schema.json)。
+2. **实现 `ToolState` 转移函数**：编写纯函数 `transition_tool_state(current, event)`，把第 3.2 节的合法状态转换和 `intent_event_seq` 必填检查写成显式断言；非法转换直接抛 `StateInvariantError`。
+3. **实现 `StorageAdapter` 接口与内存参考实现**：先写 `InMemoryStorageAdapter`（支持事务回滚、租约过期、`fencing_token` 校验、`TenantScope` 过滤和故障注入钩子），专门用于跑单元测试。
+4. **实现 100ms 流式 Delta 缓冲器**：实现 `flush_pending_deltas()`，保证首包直发、后续每 100ms 合并刷盘，并在新块 `start` / `tool_call` / `finish` 前强制 flush。
+5. **实现 `begin_tool_execution` 与 `recover_session`**：按第 3.4 节完成写前意图落盘与启动崩溃扫描，确保 `unknown_outcome` 绝不会触发静默重跑。
+6. **实现首个持久化后端**：本地项目优先 SQLite WAL（分域迁移 + `ignore_missing: true`）或 JSONL；多租户服务端优先 PostgreSQL。保证同一套 `StorageAdapter` 契约测试在内存后端和真实后端上全部通过。
 
 ---
 
 ## 6. 硬性验收门禁
 
-全部通过方可进入 [02 主循环](./02-agent-loop-and-control-flow.md)：
+全部通过后，才能进入 [02 主循环](./02-agent-loop-and-control-flow.md)：
 
-- [ ] **Schema 对齐断言**：构造含全部 `Part` 类型与全部 6 种 `ToolState` 的样本，通过 `../assets/session-message-part.schema.json` 与 `../assets/event-log.schema.json` 校验，退出码为 0。
-- [ ] **Intent-Before-Action 断言**：在工具执行函数内断言存储中已存在对应 `call_id` 的 `tool.intent_recorded` 事件且 `state.status == "running"`；否则测试失败。
-- [ ] **崩溃恢复与防重放断言**：在模拟的“已落盘 `intent`、尚未写入结果”处强杀/抛异常，执行 `recover_session`：
-  - `side_effect_level != "read"` → 状态精确变为 `unknown_outcome`，工具函数总调用次数仍为 **1**（绝不自动重跑）。
+- [ ] **Schema 对齐断言**：构造包含全部 `Part` 类型与全部 6 种 `ToolState` 的样本，通过 `../assets/session-message-part.schema.json` 与 `../assets/event-log.schema.json` 校验，退出码为 0。
+- [ ] **写前意图断言**：在工具执行函数内检查存储中已存在该 `call_id` 对应的 `tool.intent_recorded` 事件，且 `state.status == "running"`；否则测试失败。
+- [ ] **崩溃恢复与防重放断言**：在“已落盘 `intent`、尚未写结果”处模拟强杀或抛异常，然后执行 `recover_session`：
+  - `side_effect_level != "read"` → 状态精确变成 `unknown_outcome`，工具函数总调用次数仍为 **1**（绝不自动重跑）。
   - `side_effect_level == "read"` → 安全转为 `error(interrupted_readonly)`。
   - `state == "awaiting_approval"` → 保持挂起，绝不自动放行。
   - `state == "streaming"`（未写 intent）→ 安全转为 `error(interrupted_before_start)`。
-- [ ] **栅栏 Token 脑裂断言**：拥有者 A 持 `fencing_token=1`，租约过期后拥有者 B 获得 `fencing_token=2`；A 再尝试提交任何事件或状态更新 → **必须被拒绝**，且不修改数据库。
-- [ ] **多租户隔离断言**：租户 A 与租户 B 即使使用相同的 `session_id` 或枚举读取，均互不可见；缺失 `TenantScope` 的调用在编译期或运行期直接报错。
-- [ ] **只追加日志完整性断言**：执行写入、报错、模拟压缩标记与取消后，事件表总行数严格单调不减，`(session_id, event_seq)` 连续无跳号、无重复。
-- [ ] **迟到回执不复活断言**：工具已处于 `error(user_cancel)` 后投递迟到 `completed` → 工具最终状态保持 `error`，仅追加一条 `tool.late_receipt` 审计事件。
+- [ ] **租约令牌防脑裂断言**：拥有者 A 持有 `fencing_token=1`，租约过期后拥有者 B 获得 `fencing_token=2`；A 再尝试提交任何事件或状态更新 → **必须被拒绝**，且数据库内容不被修改。
+- [ ] **多租户隔离断言**：租户 A 与租户 B 即使使用相同 `session_id` 或遍历查询，都互不可见；缺少 `TenantScope` 的调用在编译期或运行期直接报错。
+- [ ] **只追加日志完整性断言**：执行写入、报错、模拟压缩标记与取消后，事件表总行数严格单调不减，同一会话的序号连续、无跳号、无重复。
+- [ ] **迟到回执不复活断言**：工具已处于 `error(user_cancel)` 后再投递迟到的 `completed` → 最终状态仍保持 `error`，只追加一条 `tool.late_receipt` 审计事件。
 
 ---
 
 ## 7. 反借口表
 
-| 弱模型常见偷懒借口 | 强硬反驳与强制要求 |
+| 常见偷懒借口 | 必须执行的硬性要求 |
 | --- | --- |
-| “MVP 先只存扁平 `messages[]` JSON，以后需要再拆 `Part`。” | 扁平结构无法表达写前意图、审批挂起与流式签名，后续迁移等于重写主循环和恢复逻辑。现在就按 `Session → Message → Part` 实现。 |
-| “先调工具，成功了再把 `tool_result` 写进数据库，少一次 IO。” | 这会制造无法修复的崩溃窗口，导致外部副作用重复执行或丢失。必须先在同一事务落盘 `tool.intent_recorded` 和 `running` 状态。 |
-| “崩溃恢复时把卡在 `running` 的工具自动重跑一遍就好了。” | **严禁**对有副作用且无幂等保证证明的工具静默重跑。必须标记为 `unknown_outcome` 并停止自动重放，等待对账或人工确认。 |
-| “我们现在是单机部署，不用做 `TenantScope` 和 `fencing_token`。” | 热重启、进程双开或单机多用户都会撞上越界与脑裂。`TenantScope` 只是三个字段，条件更新只是 `WHERE fencing_token = ?`，零成本防大事故。 |
-| “压缩时顺便 `DELETE` 掉旧事件和旧消息，省磁盘空间。” | 事件日志是审计、调试、评测回放和分支恢复的根基。压缩只能追加 `compaction` 消息，严禁删除原始事件日志。 |
-| “内存里已经有一把 `mutex` 锁，不需要数据库的 `active_claim`。” | 内存锁在跨进程重启、滚动发布或多实例扩缩容时完全失效。单会话串行必须依赖存储层认领 + 栅栏校验。 |
+| “MVP 先只存扁平 `messages[]` JSON，以后需要再拆 `Part`。” | 扁平结构表达不了写前意图、审批挂起和流式签名，以后再改等于重写主循环和恢复逻辑。现在就按 `Session → Message → Part` 实现。 |
+| “先调工具，成功了再把 `tool_result` 写进库，省一次读写。” | 这会留出无法修复的崩溃窗口，导致外部副作用重复执行或丢失。必须先在同一事务里落盘 `tool.intent_recorded` 和 `running` 状态。 |
+| “崩溃恢复时把卡在 `running` 的工具自动重跑一遍不就行了。” | **严禁**对有副作用且没有幂等证明的工具静默重跑。必须标记为 `unknown_outcome` 并停止自动重放，等待对账或人工确认。 |
+| “现在是单机部署，用不着 `TenantScope` 和 `fencing_token`。” | 热重启、进程双开或单机多用户都会撞上越界与脑裂。`TenantScope` 只是三个字段，条件更新只是多一句 `WHERE fencing_token = ?`，极低成本就能防大事故。 |
+| “压缩时顺手 `DELETE` 掉旧事件和旧消息，省点磁盘。” | 事件日志是审计、排障、评测回放和分支恢复的根基。压缩只能追加 `compaction` 消息，严禁删除原始事件日志。 |
+| “内存里已经有一把 `mutex` 锁了，不用数据库的 `active_claim`。” | 内存互斥锁（`mutex`）在跨进程重启、滚动发布或多实例扩缩容时完全失效。单会话串行必须靠存储层认领和租约令牌校验。 |
 
 ---
 
 ## 8. 上层扩展接口
 
-本模块稳定后，后续模块与上层业务只需通过以下只读/注册接口接入，**不得直接绕过 `StorageAdapter` 操作底层表或文件**：
+本模块稳定后，后续模块与上层业务只需通过以下接口接入，**严禁绕过 `StorageAdapter` 直接读写底层表或文件**：
 
-1. **事件订阅与断线续传**（供 [13 多渠道与 UX](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)）：调用 `list_events(scope, session_id, { after_event_seq })` 实现客户端断线后从最后一个连续确认的序号无缝续传。
-2. **分支与两阶段回退**（供 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）：基于 `Message.parent_id`、`SessionRecord.fork_from` 与只追加事件实现零破坏分支；文件快照与事务回退（独立 Git 仓或私有 ref 事务）挂在 `SnapshotStore` 扩展接口，不污染会话表。
-3. **跨会话长期记忆分离**（供 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）：长期记忆必须使用独立 `MemoryStore`（按 `(tenant_id, user_id, scope)` 隔离），严禁把会话事件日志直接当作长期记忆灌给模型。
-4. **后台任务句柄挂载**（供 [12 后台任务](./12-background-tasks-routines-and-triggers.md)）：异步命令或子 Agent 启动后，将其持久句柄写入 `ToolState.running.durable_handle`，并借用 `enqueue_inbox` + `doorbell` 原子投递完成通知。
-5. **脱敏导出与回放**（供 [07 验收测试套件](./07-acceptance-test-suite.md)）：提供 `export_trace(scope, session_id, redactor)` 导出脱敏 JSONL 轨迹，直接喂给 Mock 回放测试与离线评测流水线。
+1. **事件订阅与断线续传**（供 [13 多渠道与人机协作](./13-channels-hitl-and-ux-streaming.md)、[14 评测与运维](./14-evals-observability-and-production-ops.md)）：调用 `list_events(scope, session_id, { after_event_seq })`，让客户端断线后从最后一个连续确认的序号无缝续传。
+2. **分支与两阶段回退**（供 [10 检查点与分叉](./10-checkpoints-undo-and-branching.md)）：基于 `Message.parent_id`、`SessionRecord.fork_from` 与只追加事件做无损分支；文件快照与事务回退（独立 Git 仓或私有 Git 引用事务）挂在 `SnapshotStore`（专门存文件快照的扩展接口）上，不污染会话表。
+3. **跨会话长期记忆分离**（供 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）：长期记忆必须使用独立的 `MemoryStore`（按 `(tenant_id, user_id, scope)` 隔离），严禁把会话事件日志直接当成长期记忆灌给模型。
+4. **后台任务句柄挂载**（供 [12 后台任务](./12-background-tasks-routines-and-triggers.md)）：异步命令或子 Agent 启动后，把持久句柄写入 `ToolState.running.durable_handle`，并通过 `enqueue_inbox` + `doorbell` 原子投递完成通知。
+5. **脱敏导出与回放**（供 [07 验收测试套件](./07-acceptance-test-suite.md)）：提供 `export_trace(scope, session_id, redactor)` 导出脱敏 JSONL 轨迹，直接喂给模拟（Mock）回放测试与离线评测流水线。

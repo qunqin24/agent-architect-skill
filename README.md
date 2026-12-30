@@ -6,7 +6,7 @@
 
 ## 为什么做这套 Skill？
 
-- **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 仅 205 行，负责模式路由（新建 / 扩展 / 审计 / 排错）与能力矩阵导航；施工时每次只读取当前 1 个模块。
+- **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 仅 234 行，负责模式路由（新建 / 扩展 / 审计 / 排错）与能力矩阵导航；施工时每次只读取当前 1 个模块。
 - **每个模块统一 8 段式工程规格**：核心问题 → 为什么这么设计（第一性原理与踩坑权衡）→ 最优实现方案（数据结构/状态机/伪代码）→ 正反例对比 → 分步施工 → 硬性验收门禁 → 反借口表 → 上层扩展接口。
 - **专为弱模型防跑偏设计**：内置 `.agent-kernel-progress.md` 施工账本、零 API 依赖的 Mock-Model 自动验收门禁，以及提前堵死常见偷懒路径的反借口表（Anti-Rationalization Table）。
 - **覆盖市面上所有主流 Agent 产品形态**：Coding Agent、通用个人助手、浏览器/桌面 Computer-Use Agent、Deep Research Agent、多渠道机器人、企业工作流/客服 Agent、7×24 自治后台 Agent。
@@ -15,9 +15,9 @@
 
 ```text
 .
-├── SKILL.md                                           # 总控入口与渐进披露路由（205 行）
+├── SKILL.md                                           # 总控入口与渐进披露路由（234 行）
 ├── SKILL-SINGLE-FILE.md                               # 单文件合并兜底版（用于不支持多文件读取的环境）
-├── references/                                        # 14 份深度工程模块（共 5,153 行）
+├── references/                                        # 14 份深度工程模块（共 6,036 行）
 │   ├── 01-data-model-and-storage.md                   # 内核：Session→Message→Part、6 态 ToolPart、Append-Only 日志
 │   ├── 02-agent-loop-and-control-flow.md              # 内核：主循环、流式打断、死循环熔断、带版本 Steering
 │   ├── 03-context-and-compaction.md                   # 内核：KV-Cache 前缀冻结、大结果落盘、结构化压缩与确定性兜底
@@ -32,7 +32,7 @@
 │   ├── 12-background-tasks-routines-and-triggers.md   # 扩展：后台异步任务、Cron 例程、Webhook 触发、静默时段
 │   ├── 13-channels-hitl-and-ux-streaming.md           # 扩展：多渠道网关、seq 断线续传、审批草稿提交分离、语音打断
 │   └── 14-evals-observability-and-production-ops.md   # 扩展：轨迹脱敏、二元 Judge 校准、回归门禁与受控自改进
-└── assets/                                            # 8 份机器可读资产（共 1,304 行）
+└── assets/                                            # 8 份机器可读资产（共 1,309 行）
     ├── session-message-part.schema.json               # JSON Schema (Draft 2020-12)
     ├── event-log.schema.json
     ├── run-config.schema.json
@@ -45,7 +45,7 @@
 
 ## 快速使用
 
-- **Claude Code / Cursor / OpenCode / Codex CLI**：将本仓库克隆或复制到对应工具的 `skills/agent-architect/` 目录，在对话中要求按 `SKILL.md` 从零构建、扩展、审计或排查你的 Agent 项目。
+- **支持 Skill 目录的编程助手**：将本仓库克隆或复制到对应工具的 `skills/agent-architect/` 目录，在对话中要求按 `SKILL.md` 从零构建、扩展、审计或排查你的 Agent 项目。
 - **仅支持单提示词的环境**：直接读取或粘贴 `SKILL-SINGLE-FILE.md`。
 
 ## License
