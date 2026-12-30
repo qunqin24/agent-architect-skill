@@ -349,6 +349,34 @@ function repair_unambiguous_args(tool_name, raw_args, schema, tool_registry, dep
 }
 ```
 
+### 3.6 空闲缓存保活、增量服务端续接与思考等级切换（适用等级：Standard / Production）
+
+> **术语大白话**：**提示词缓存保活**就是用户离开电脑去喝杯咖啡时，系统在确认“保活花的小钱比待会儿整段重算便宜”的前提下，隔一阵轻点一下缓存给它续命，免得用户回来第一句话就按全价重算整段长对话。**服务端增量续接**就是如果模型服务方记得你上次聊到哪儿，这次只把新加的几句话发过去，不用每次把整本书再传一遍。
+
+举个日常例子：工程师正让助手分析一个 12 万字的大型项目，聊到一半去开了 20 分钟会。如果缓存 5 分钟就过期，回来继续问一个简单问题，又要花全价和几秒钟把 12 万字从头算一遍；或者工程师觉得当前问题有点难，临时把思考等级从“轻度思考”调成“深度思考”，如果适配层因此把系统前缀或工具顺序改掉了，缓存同样会瞬间作废。
+
+三项配套机制（开关均对齐 [`../assets/run-config.schema.json`](../assets/run-config.schema.json) 的 `kv_cache` 字段，`Lite` 等级默认关闭）：
+
+1. **空闲期间的提示词缓存保活（`idle_keepalive_enabled` / `idle_keepalive_max_minutes`）**：
+   - 仅当“**预计省下的重算成本 > 一次保活刷新成本**”且会话空闲时间未超过 `idle_keepalive_max_minutes`（默认 `30` 分钟）时，在缓存即将过期前发一次极简保活请求（不改前缀字节、不增加正式对话记录、输出预算设最小）。
+   - 超过 `30` 分钟用户仍未回来、或会话已结束/暂停等待长审批、或剩余预算紧张时，立刻停止保活，防止白烧钱。
+2. **只发送增量的服务端会话续接（`incremental_session_resume`）**：
+   - 当上游服务支持基于会话线程 ID 的状态续接时，适配层保存 `last_synced_seq`（上次已同步给服务端的消息序号）和历史哈希指纹。下一轮只发送 `seq > last_synced_seq` 的新增消息，大幅减少网络传输体积。
+   - **安全回退铁律**：一旦检测到历史被压缩重建、发生分叉/回滚、消息内容哈希变化、或服务端返回线程失效错误，立即自动回退为发送完整请求，并更新 `last_synced_seq`，确保模型看到的上下文永远与本地一致。
+3. **中途改变思考等级时保留缓存（`preserve_cache_on_thinking_change`）**：
+   - 在会话中途调整思考等级（如低/中/高档）时，适配层把该档位作为**独立请求控制参数**传递，**严禁改写 `system_prompt`、`frozen_tools` 或已发送的历史消息字节**（若目标协议本身需要通过消息参数变更，则在支持范围内放在不影响静态前缀边界的控制字段上），最大程度保住已积累的提示词缓存。
+
+```text
+function decide_idle_keepalive(session, cache_state, cfg, clock):
+  if not cfg.kv_cache.idle_keepalive_enabled: return false
+  if session.status != "idle": return false
+  idle_minutes = (clock.now() - session.last_activity_at) / 60_000
+  if idle_minutes >= cfg.kv_cache.idle_keepalive_max_minutes: return false   // 默认 30 分钟封顶
+  if cache_state.remaining_ttl_ms > 30_000: return false                     // 尚未临近过期，无需刷新
+  // 成本划算校验：预计冷缓存全量重算费用必须明显高于一次保活写入费用
+  return cache_state.estimated_miss_cost_usd > cache_state.estimated_keepalive_cost_usd * 1.5
+```
+
 ---
 
 ## 4. 正反例对比

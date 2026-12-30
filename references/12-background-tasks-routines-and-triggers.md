@@ -345,6 +345,36 @@ half_open（半开试探：仅放行 halfOpenMaxProbes = 1 次）
    └──► 失败 ──► 退回 open，重新冷却
 ```
 
+### 3.6 持久化任务图（Task Graph）与等待策略（适用等级：Production）
+
+> **术语大白话**：当一个大任务下面拆出好几个后台小任务、小任务里又挂着孙任务时，光靠一张扁平列表很快就会乱套。**持久化任务图**就是把谁生了谁、谁等谁画成一棵存在数据库里的“家族树”——不管服务重启还是用户点取消，都能顺着树干把整支任务收拾得干干净净。
+
+举个日常例子：发布前的主任务同时派出了“跑单元测试”“做安全扫描”“打包前端”3 个子任务，其中“跑单元测试”又拆出 2 个分片。采用 **`fail_fast`（快速失败）**策略时，一旦安全扫描发现致命漏洞失败，主任务立刻从最底层的孙任务开始逐层向上中止（**自底向上中止**），不用白等打包前端跑完；而做调研对比时则用 **`all_settled`（全员落定）**，等 3 个子任务不管成败全部收尾后再统一汇总。
+
+**核心契约（成本归集联动 [08 §3.9](./08-multi-agent-orchestration.md#39-子代理用量归集到父会话适用等级standard--production) 与 [14 评测与运维](./14-evals-observability-and-production-ops.md)）**：
+
+1. **任务所有权树（Ownership Tree）**：每个任务节点记录 `task_id`、`parent_task_id`、`root_task_id` 与 `children[]`；所有节点状态持久化，重启后可重建完整树形结构，杜绝孤儿后台任务。
+2. **三种等待策略（Wait Policies）**：
+   - **`all_settled`**：等待全部子节点进入终态（不管成功还是失败），收集全部结果后唤醒父节点汇总；
+   - **`fail_fast`**：只要任一子节点失败，立刻触发其余活跃兄弟节点的自底向上中止，并快速向父节点报告失败；
+   - **`any`**：只要任一子节点率先成功（常用于多路竞争探测或备选方案），立即取消其余仍在运行的子节点并返回首个成功结果。
+3. **自底向上中止（Bottom-Up Abort）**：取消某个节点时，先向它最底层的叶子子节点发出中止信号并等待排空清理（回收句柄/释放沙箱/汇总已耗用量），逐层确认终态后再中止父节点，确保不会留下“爹已经停了、孙子还在偷偷扣费改文件”的孤儿进程。
+4. **观测任务图（`watch_task_graph`）**：提供按 `root_task_id` 订阅任务图结构与状态变更的只读流接口（复用按 `seq` 增量推送语义），供控制台界面和监控告警实时查看整棵树的进度、阻塞点和累计成本。
+
+```ts
+// 注：TaskGraphNode 属持久化任务调度子系统自有结构，落盘/传输时映射为 snake_case
+export interface TaskGraphNode {
+  task_id: string;
+  parent_task_id: string | null;
+  root_task_id: string;
+  wait_policy: "all_settled" | "fail_fast" | "any";
+  status: JobStatus;
+  child_task_ids: string[];
+  fencing_token: number;
+  updated_at: number;
+}
+```
+
 ---
 
 ## 4. 正反例对比

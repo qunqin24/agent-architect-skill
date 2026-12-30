@@ -26,6 +26,8 @@ npx skills add qunqin24/agent-architect-skill -g
 - **`Standard`（正式产品）**：完整 `01–07` 内核 + 按需从 `08–14` 中挑选确实用到的 1–2 个扩展。
 - **`Production`（长期运行 / 商业产品）**：完整 `01–07` 内核 + 按产品形态矩阵叠加全部对应的 `08–14` 生产级扩展。
 
+> 新增进阶能力（如来源标注与摘要核验、可逆上下文折叠、世界状态分段注入、空闲缓存保活、安全守卫 Hook 默认拒绝、隔离审批审查器、任务意图授权、共享留言板、子代理形态细分、用量归集与持久化任务图等）按等级在 **`Standard` / `Production`** 按需启用，**不进入 `Lite`**，避免给原型与个人脚本增加负担。
+
 ## 为什么做这套 Skill？
 
 - **渐进披露，不撑爆上下文**：主入口 `SKILL.md` 负责模式路由（新建 / 扩展 / 审计 / 排错）、三档工程等级（`Lite` / `Standard` / `Production`）与能力矩阵导航；施工时每次只读取当前 1 个模块。
@@ -37,24 +39,24 @@ npx skills add qunqin24/agent-architect-skill -g
 
 ```text
 .
-├── SKILL.md                                           # 总控入口与渐进披露路由（254 行）
+├── SKILL.md                                           # 总控入口与渐进披露路由（256 行）
 ├── SKILL-SINGLE-FILE.md                               # 单文件合并兜底版（用于不支持多文件读取的环境）
-├── references/                                        # 14 份深度工程模块（共 6,999 行）
-│   ├── 01-data-model-and-storage.md                   # 内核：Session→Message→Part、6 态 ToolPart、Append-Only 日志
+├── references/                                        # 14 份深度工程模块（共 7,544 行）
+│   ├── 01-data-model-and-storage.md                   # 内核：Session→Message→Part、6 态 ToolPart、Append-Only 日志、来源标注与扩展字段
 │   ├── 02-agent-loop-and-control-flow.md              # 内核：主循环、流式打断、死循环熔断、带版本 Steering
-│   ├── 03-context-and-compaction.md                   # 内核：KV-Cache 前缀冻结、大结果落盘、结构化压缩与确定性兜底
-│   ├── 04-tools-permissions-and-security.md           # 内核：原子工具、deny>ask>allow 权限格、载荷哈希审批、沙箱安全
-│   ├── 05-model-adapter-and-weak-models.md            # 内核：多模型协议适配、Reasoning 续接、弱模型兼容脚手架
-│   ├── 06-memory-skills-and-knowledge.md              # 内核：双时间轴记忆、Skills 1% 预算渐进加载、混合检索
-│   ├── 07-acceptance-test-suite.md                    # 内核：零 API 确定性 Mock-Model 验收与反向失效测试
-│   ├── 08-multi-agent-orchestration.md                # 扩展：Subagent 隔离、Worktree 并行写入、独立审查、Handoff
-│   ├── 09-mcp-plugins-and-hooks.md                    # 扩展：MCP 懒加载、受限代码编排（Code Mode）、Schema 漂移检测、插件 SDK、Hooks/EventBus
+│   ├── 03-context-and-compaction.md                   # 内核：KV-Cache 前缀冻结、大结果落盘、结构化压缩、来源核验、可逆折叠与世界状态分段
+│   ├── 04-tools-permissions-and-security.md           # 内核：原子工具、deny>ask>allow、指纹审批、沙箱安全、隔离审批审查器与任务意图授权
+│   ├── 05-model-adapter-and-weak-models.md            # 内核：多模型协议适配、Reasoning 续接、空闲缓存保活/增量续接、弱模型兼容
+│   ├── 06-memory-skills-and-knowledge.md              # 内核：双时间轴记忆、子代理专属记忆作用域、Skills 1% 预算渐进加载、混合检索
+│   ├── 07-acceptance-test-suite.md                    # 内核：零 API 确定性 Mock-Model 验收（T01–T27）与反向失效测试
+│   ├── 08-multi-agent-orchestration.md                # 扩展：Subagent（fresh/fork/续接）、留言板、Worktree、独立审查、用量归集
+│   ├── 09-mcp-plugins-and-hooks.md                    # 扩展：MCP 懒加载、Code Mode、Schema 漂移检测、插件 SDK、守卫 Hook fail-closed
 │   ├── 10-checkpoints-undo-and-branching.md           # 扩展：对话+工作区双轨原子快照、Undo/Revert、会话分叉
 │   ├── 11-browser-computer-use-and-multimodal.md      # 扩展：无障碍树 Refs/CDP、桌面 GUI、多模态预算与安全渲染
-│   ├── 12-background-tasks-routines-and-triggers.md   # 扩展：后台异步任务、Cron 例程、Webhook 触发、静默时段
+│   ├── 12-background-tasks-routines-and-triggers.md   # 扩展：后台异步任务、持久化任务图、Cron 例程、Webhook 触发、静默时段
 │   ├── 13-channels-hitl-and-ux-streaming.md           # 扩展：多渠道网关、seq 断线续传、审批草稿提交分离、语音打断
-│   └── 14-evals-observability-and-production-ops.md   # 扩展：轨迹脱敏、二元 Judge 校准、回归门禁与受控自改进
-└── assets/                                            # 8 份机器可读资产（共 1,310 行）
+│   └── 14-evals-observability-and-production-ops.md   # 扩展：轨迹脱敏、子代理成本归因、二元 Judge 校准、回归门禁与受控自改进
+└── assets/                                            # 8 份机器可读资产（共 1,405 行）
     ├── session-message-part.schema.json               # JSON Schema (Draft 2020-12)
     ├── event-log.schema.json
     ├── run-config.schema.json

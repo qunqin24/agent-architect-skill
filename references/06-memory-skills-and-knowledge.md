@@ -301,6 +301,21 @@ export interface KnowledgeRetriever {
 }
 ```
 
+### 3.8 子代理专属记忆作用域（适用等级：Standard / Production）
+
+> **术语大白话**：如果你专门养了一个“数据库巡检助手”子代理，它经常要记住“这张订单表每天凌晨 2 点会锁表”这类小窍门。这些经验放在主会话全局记忆里会吵到别的任务，不记下来下次又要重新踩坑——所以给每种角色的子代理一个自己独立的小笔记本，并分清“只跟我这个项目走”还是“跟着这个用户跨项目走”。
+
+与 [08 多 Agent 编排的子代理形态细分](./08-multi-agent-orchestration.md#38-子代理形态细分fork续接专属记忆与文本返回适用等级standard--production) 联动，子代理专属记忆目录按三档作用域物理隔离（对应 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 的可选字段 `SessionRecord.memory_scope`）：
+
+| `memory_scope` | 物理路径 | 适用场景 | 隔离与安全边界 |
+| --- | --- | --- | --- |
+| **`user`** | `memory/subagents/<agent_id>/users/<user_id>/` | 该用户跨项目通用的协作习惯 | 严格按 `user_id` 隔离，禁止跨租户读写 |
+| **`project`** | `memory/subagents/<agent_id>/workspaces/<workspace_id>/` | 该角色在当前代码库/项目里沉淀的经验 | 仅对同一工作区可见；可随团队评审后沉淀 |
+| **`local`** | `memory/subagents/<agent_id>/local/<machine_or_session>/` | 本机临时排查笔记或个人专属草稿 | 不入版本控制，不自动同步到 `project` 或 `user` |
+| **`none`** | 不挂载专属目录 | 干净审查器（Reviewer）、处理外部不可信内容的临时子代理 | 默认关闭，防止提示词注入借子代理记忆持久化 |
+
+- **同样的安全红线**：子代理专属记忆完全复用本模块第 3.3 节的 Schema 校验、密钥扫描、低信任进草案区审批以及双时间轴/级联失效规则；`saw_untrusted` 污点子代理禁止自动写入 `user` 或 `project` 作用域记忆。
+
 ---
 
 ## 4. 正反例对比

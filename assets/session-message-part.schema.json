@@ -37,6 +37,35 @@
         "input_excerpt": { "type": "string", "maxLength": 2048 }
       }
     },
+    "ProvenanceMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "trust_level"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": [
+            "user",
+            "developer_instruction",
+            "project_file",
+            "skill",
+            "harness",
+            "hook",
+            "tool",
+            "external_untrusted",
+            "compaction_summary",
+            "model_output"
+          ]
+        },
+        "source_ref": { "type": "string", "minLength": 1 },
+        "trust_level": {
+          "type": "string",
+          "enum": ["trusted", "semi_trusted", "untrusted"]
+        },
+        "observed_at": { "type": "integer", "minimum": 0 },
+        "origin_seq": { "type": "integer", "minimum": 1 }
+      }
+    },
     "SessionRecord": {
       "type": "object",
       "additionalProperties": false,
@@ -68,6 +97,8 @@
           }
         },
         "agent_id": { "type": "string", "minLength": 1 },
+        "subagent_mode": { "type": "string", "enum": ["fresh", "fork"] },
+        "memory_scope": { "type": "string", "enum": ["none", "user", "project", "local"] },
         "model": {
           "type": "object",
           "additionalProperties": false,
@@ -115,6 +146,19 @@
             "cost_usd": { "type": "number", "minimum": 0 }
           }
         },
+        "subagent_usage_totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "reasoning", "cache_read", "cache_write", "cost_usd"],
+          "properties": {
+            "input": { "type": "integer", "minimum": 0 },
+            "output": { "type": "integer", "minimum": 0 },
+            "reasoning": { "type": "integer", "minimum": 0 },
+            "cache_read": { "type": "integer", "minimum": 0 },
+            "cache_write": { "type": "integer", "minimum": 0 },
+            "cost_usd": { "type": "number", "minimum": 0 }
+          }
+        },
         "created_at": { "type": "integer", "minimum": 0 },
         "updated_at": { "type": "integer", "minimum": 0 }
       }
@@ -127,7 +171,8 @@
         "type": { "const": "text" },
         "ordinal": { "type": "integer", "minimum": 0 },
         "text": { "type": "string" },
-        "native": { "type": "object" }
+        "native": { "type": "object" },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" }
       }
     },
     "ReasoningPart": {
@@ -140,7 +185,8 @@
         "text": { "type": "string" },
         "signature": { "type": "string" },
         "native": { "type": "object" },
-        "completed_at": { "type": "integer", "minimum": 0 }
+        "completed_at": { "type": "integer", "minimum": 0 },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" }
       }
     },
     "ArtifactRefPart": {
@@ -155,7 +201,8 @@
         "mime_type": { "type": "string", "minLength": 1 },
         "byte_length": { "type": "integer", "minimum": 0 },
         "line_count": { "type": "integer", "minimum": 0 },
-        "preview": { "type": "string" }
+        "preview": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" }
       }
     },
     "SystemReminderPart": {
@@ -179,7 +226,8 @@
           ]
         },
         "text": { "type": "string", "minLength": 1 },
-        "metadata": { "type": "object" }
+        "metadata": { "type": "object" },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" }
       }
     },
     "ToolDeltaPart": {
@@ -316,6 +364,7 @@
         },
         "provider_executed": { "type": "boolean", "default": false },
         "state": { "$ref": "#/$defs/ToolState" },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" },
         "created_at": { "type": "integer", "minimum": 0 },
         "ran_at": { "type": "integer", "minimum": 0 },
         "completed_at": { "type": "integer", "minimum": 0 }
@@ -361,9 +410,20 @@
           "properties": {
             "covered_through_seq": { "type": "integer", "minimum": 0 },
             "strategy": { "type": "string", "enum": ["llm_summary", "deterministic_basic"] },
-            "artifact_refs": { "type": "array", "items": { "type": "string" } }
+            "artifact_refs": { "type": "array", "items": { "type": "string" } },
+            "source_verification": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "verifier_mode": { "type": "string", "enum": ["rule_check", "isolated_judge", "hybrid"] },
+                "verified_count": { "type": "integer", "minimum": 0 },
+                "dropped_unverified_count": { "type": "integer", "minimum": 0 },
+                "flagged_unverified_count": { "type": "integer", "minimum": 0 }
+              }
+            }
           }
         },
+        "provenance": { "$ref": "#/$defs/ProvenanceMeta" },
         "display_only": { "type": "boolean", "default": false },
         "error": { "$ref": "#/$defs/KernelError" },
         "created_at": { "type": "integer", "minimum": 0 },

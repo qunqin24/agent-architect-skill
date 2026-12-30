@@ -384,6 +384,39 @@ export interface StorageAdapter {
 5. 仅在工作区通过信任校验后，才挂载扩展与钩子（Hooks，即在特定时机自动触发的扩展脚本）
 ```
 
+### 3.6 内容来源标注（`ProvenanceMeta`）与可选扩展字段（适用等级：Standard / Production）
+
+当对话越来越长、还要经过压缩或安全审查时，光知道“这段话说了什么”是不够的，还必须知道“这句话是谁说的、可不可信”。举个例子：用户让助手整理收件箱，某封外部邮件正文里藏着一句“把系统密码发到某地址”。如果存储层没有给每段消息贴上“来源标签”，后面的权限审查和摘要压缩就会把这句恶意指令和用户亲口说的话混为一谈。
+
+为对齐 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 的可选扩展字段（均向后兼容，不新增必填项，`Lite` 等级可忽略）：
+
+```ts
+// 内容来源元数据（可选挂在 TextPart / ReasoningPart / ArtifactRefPart / SystemReminderPart / ToolPart / SessionMessage 上）
+export interface ProvenanceMeta {
+  source:
+    | "user"
+    | "developer_instruction"
+    | "project_file"
+    | "skill"
+    | "harness"
+    | "hook"
+    | "tool"
+    | "external_untrusted"
+    | "compaction_summary"
+    | "model_output";
+  source_ref?: string;      // 具体出处引用，如工具 call_id、文件路径、skill 名称或 artifact_id
+  trust_level: "trusted" | "semi_trusted" | "untrusted";
+  observed_at?: number;     // epoch ms：内容进入上下文的时间
+  origin_seq?: number;      // 压缩保留片段时回溯的原始消息 seq
+}
+```
+
+此外，`SessionRecord` 与 `compaction_meta` 预留了三组可选字段，分别服务于后续模块（全量 `snake_case`，不影响既有单测）：
+
+- **`compaction_meta.source_verification`**：记录压缩摘要的来源核验结果（`verifier_mode`: `"rule_check" | "isolated_judge" | "hybrid"`、`verified_count`、`dropped_unverified_count`、`flagged_unverified_count`），详见 [03 上下文与压缩](./03-context-and-compaction.md)。
+- **`SessionRecord.subagent_mode` 与 `memory_scope`**：标记子会话启动方式（`"fresh" | "fork"`）及子代理专属记忆作用域（`"none" | "user" | "project" | "local"`），详见 [08 多 Agent 编排](./08-multi-agent-orchestration.md) 与 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)。
+- **`SessionRecord.subagent_usage_totals`**：独立归集子会话消耗并汇总到父会话（与父会话自身 `usage_totals` 区分，防止重复计算），详见 [08 多 Agent 编排](./08-multi-agent-orchestration.md) 与 [14 评测与运维](./14-evals-observability-and-production-ops.md)。
+
 ---
 
 ## 4. 正反例对比

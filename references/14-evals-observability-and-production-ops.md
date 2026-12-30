@@ -205,7 +205,7 @@ Trace (trace_id = run_id, 关联 session_id 与 tenant_id)
 | 指标名 | 计算口径 | 参考健康基线 | 告警阈值（触发条件） | 排查首选方向 |
 | --- | --- | --- | --- | --- |
 | **`kv_cache_hit_rate`** | `sum(cache_read_tokens) / max(1, sum(input_tokens + cache_read_tokens + cache_write_tokens))` | 稳定多轮会话 **`> 70%–85%`** | **低于 `50%` 持续 15m** 或较 7 日基线骤降 **`> 20pp`** | 查 `prefix_hash` 是否抖动、是否误塞时间戳、工具是否重排或中途换模型 |
-| **`cost_per_completed_task_usd`** | `sum(total_cost_usd) / max(1, completed_tasks)` | 按业务 SLO 设定 | 较基线上升 **`> 30%`** 或单任务触发 `budget_exceeded > 2%` | 查压缩失效、死循环、`cache_hit_rate` 下跌或子智能体滥用 |
+| **`cost_per_completed_task_usd`** | `sum(total_cost_usd) / max(1, completed_tasks)`（**必须**计入 [08 §3.9](./08-multi-agent-orchestration.md#39-子代理用量归集到父会话适用等级standard--production) 归集到父会话的 `subagent_usage_totals.cost_usd`，严禁只算父会话自身消耗） | 按业务 SLO 设定 | 较基线上升 **`> 30%`** 或单任务触发 `budget_exceeded > 2%` | 查压缩失效、死循环、`cache_hit_rate` 下跌或子智能体滥用 |
 | **`tool_failure_rate`** | `tool_failed / max(1, tool_total)`（拆分 `invalid_args` / `exec_error` / `permission_denied`） | **`< 5%`** | **`> 10%` 持续 10m** 或单工具失败率 **`> 25%`** | 查 Schema 漂移、下游 MCP 服务故障或参数修复命中率 |
 | **`doom_loop_trigger_rate`** | `loop_detected_runs / max(1, total_runs)` | **`< 1%`** | **`> 3%` 持续 15m** | 查工具报错信息是否不可读、提示词是否诱发无效重试 |
 | **`turn_latency_p95_ms`** | 单轮（含首包 `ttft_ms` 与工具执行）P95 延迟 | 按场景分层（对话 vs 长任务） | 超过 SLO **`1.5x` 持续 10m** | 查上游模型服务方退化、同步压缩阻塞或工具超时堆积 |

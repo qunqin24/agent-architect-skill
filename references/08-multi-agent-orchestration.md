@@ -256,9 +256,71 @@ function run_parallel_workers(manager, tasks[]):
 ```
 
 ### 3.6 Handoff（侧线程交接）最小契约
-
 - 仅在明确的侧线程（side thread）允许触发，且绑定 **`explicit_only` 权限审批**（宽泛 `"*" -> allow` 不能自动放行）。
 - 只打包侧线程创建**之后**的用户问题与自包含结论（剔除从父会话复制的历史），以 `synthetic` 合成消息、`delivery: "queue"` 投递至主会话 `inbox`，由主会话在安全边界消费。
+
+> **交叉引用（审批审查器 vs 独立审查器）**：本模块第 3.4 节的**干净上下文独立审查器（Clean-Context Reviewer）**专门用于验收代码改动或任务产出质量；权限系统里用于裁决普通 `ask` 是否自动放行/拒绝/升级人工的**隔离模型审批审查器（适用等级：Production）**位于 [04 工具、权限与安全 §3.9](./04-tools-permissions-and-security.md#39-隔离的模型审批审查器适用等级production)。两者都必须与主会话推理草稿隔离，但职责、触发时机与安全边界完全不同，不可混用。
+
+### 3.7 Agent 之间的共享留言板 / 发布订阅频道（适用等级：Production）
+
+> **术语大白话**：如果 3 个助手同时排查一个线上故障，只靠“你告诉老板、老板再转告他”既慢又容易漏细节。**共享留言板**就是团队里分好主题的协作白板（比如 `#evidence` 证据频道、`#progress` 进度频道），谁发现了新线索就贴上去，其他有权限的旁观者或审查器按自己需要订阅翻页阅读，事后还能完整导出归档。
+
+举个日常例子：在自动化审批场景里，主助手排查问题时把只读证据（日志摘要、文件路径、差异片段）贴到留言板的 `#evidence` 频道；旁边的只读审查器通过只读视图分页订阅该频道来核对证据，既不用把整段聊天记录塞进审查器上下文，也能保留完整协作轨迹。
+
+**核心设计契约**：
+
+1. **频道管理与分页订阅**：支持按 `channel_id` 创建/更新频道元数据；订阅与拉取强制使用带边界的游标分页（`after_cursor` + `limit`），返回 `{ items, next_cursor, has_more }`，防止一次性灌入海量消息撑爆子 Agent 上下文。
+2. **只读视图与写权限分离**：默认对独立审查器、审批审查器与监控面板仅开放**只读视图**（禁止发帖或篡改）；写权限按角色和工作区显式授予。
+3. **保留来源标注与不可信隔离**：每条留言携带 `provenance`（对齐 [01 `ProvenanceMeta`](./01-data-model-and-storage.md#36-内容来源标注provenancemeta与可选扩展字段适用等级standard--production)），来自外部网页或不可信工具的发现必须标为 `untrusted`；留言板内容**只能作为协作证据或进度参考，绝不能冒充用户指令或产生新权限**。
+4. **全量导出与审计**：支持按 `channel_id` 与时间范围全量导出为脱敏 JSONL（对齐事件日志审计要求），便于复盘和离线评测。
+
+```ts
+// 注：BoardChannel、BoardMessage 属协作子系统自有结构，落盘/传输时映射为 snake_case
+export interface BoardChannel {
+  channel_id: string;
+  scope_id: string;                // 绑定工作区或根会话 ID，防跨租户串板
+  topic: string;
+  readonly_view_enabled: boolean;  // 为 true 时可给审查器/旁观者暴露只读视图
+  created_at: number;
+}
+
+export interface BoardMessage {
+  message_id: string;
+  channel_id: string;
+  seq: number;                     // 频道内单调递增序号，支撑游标分页与断线续读
+  author_session_id: string;
+  author_role: string;
+  provenance_trust: "trusted" | "semi_trusted" | "untrusted";
+  summary: string;                 // 精简结论（超长内容走 artifact_ref，禁止贴大日志）
+  artifact_refs?: string[];
+  created_at: number;
+}
+```
+
+### 3.8 子代理形态细分：fork、续接、专属记忆与文本返回（适用等级：Standard / Production）
+
+> **术语大白话**：派子助手干活分两种起跑方式：一种是“给一张白纸重新交代背景”（**全新上下文 `fresh`**），适合需要冷眼挑错的独立审查；另一种是“让它直接接着我刚才看到的现场往下查”（**`fork` 子代理**），不把整段聊天记录重新拷贝一份，只记下“它从父会话第几条消息分出来的”。
+
+举个日常例子：用户正在和一个编程助手深入排查某个复杂 Bug，突然想让助手顺便在旁边核实一条配置假设。如果另开一个空白子代理，得把前因后果重新抄一遍；用 `fork` 子代理，它直接共享父会话到当前切点的只读历史前缀（零重复拷贝、还能复用缓存），查完只把精简结论用最终回复交回来。反过来，做最终代码审查时必须用 `fresh` 全新上下文，避免被父会话的错误思路带偏。
+
+四项细分规范（字段对齐 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json) 的 `SessionRecord.subagent_mode`、`fork_from`、`memory_scope`）：
+
+1. **两种启动方式（`fresh` vs `fork`）**：
+   - `fresh`（默认，**独立审查强制使用**）：从空历史启动，只传契约与必要证据，杜绝确认偏差。
+   - `fork`：继承父会话到 `boundary_seq` 的完整只读上下文视图，持久化记录中**只保存 `fork_from: { session_id, boundary_seq }` 引用，不复制历史消息体**。
+2. **可续接的子代理（Resumable Subagent）**：子代理完成一轮返回后，保留其持久化 `session_id`；后续父会话或用户如需追问同一子任务，可通过 `send_message` / `resume_subagent(child_session_id, follow_up)` 继续唤醒它，保留它自己之前的完整上下文而不必从头再来（仍须校验 `contract_version` 与预算余额）。
+3. **子代理专属记忆目录**：按角色配置 `memory_scope`（`"none" | "user" | "project" | "local"`），详细目录隔离与防投毒规则见 [06 记忆、Skills 与检索 §3.8](./06-memory-skills-and-knowledge.md#38-子代理专属记忆作用域适用等级standard--production)。
+4. **嵌套深度上限与“报告只以最终文本返回”**：
+   - 嵌套深度默认 `max_subagent_depth = 2`（对齐 `run-config.schema.json`），按业务需要最多可放宽至硬上限 **`3` 层**；超过上限一律拒绝派生。
+   - **禁止子代理向工作区随意写入 `REPORT.md`、`SUMMARY.md`、`FINDINGS.md`、`ANALYSIS.md` 这类临时报告文件**（防止把用户仓库弄得到处都是垃圾总结文件）；子代理的结论必须直接写在最终回复文本里，通过 `SubagentResultEnvelope.summary` 交回父会话。
+
+### 3.9 子代理用量归集到父会话（适用等级：Standard / Production）
+
+> **术语大白话**：主会话只花 2 万 Token，却偷偷派了 5 个子代理各烧了 10 万 Token。如果不把子代理的账算回主会话头上，账单面板就会骗你“这次任务很便宜”。**用量归集**就是让每个子代理结束或扩展步骤完成时，把自己的 Token 与费用主动汇总进父会话的独立子代理账本里。
+
+- **独立字段防重复计算**：父会话的 `SessionRecord.usage_totals` 只记录父会话自身直耗；所有子代理以及不直接出现在父消息列表里的扩展调用，通过 `append_usage(parent_session_id, delta_usage, source_ref)` 原子累加到可选字段 **`SessionRecord.subagent_usage_totals`**（对齐 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)），同时写入事件日志用于审计与防重（按 `child_session_id + run_id` 幂等去重）。
+- **端到端总成本口径**：`total_task_cost = usage_totals.cost_usd + subagent_usage_totals.cost_usd`。全局预算熔断与 [14 评测与生产运维](./14-evals-observability-and-production-ops.md) 的 `cost_per_completed_task_usd` 均按此合并口径计算。
+- **任务图联动**：涉及多级子任务所有权树、等待策略（`all_settled` / `fail_fast` / `any`）、自底向上中止与 `watch_task_graph` 观测时，统一接入 [12 后台任务与定时触发 §3.6](./12-background-tasks-routines-and-triggers.md#36-持久化任务图task-graph与等待策略适用等级production)。
 
 ---
 

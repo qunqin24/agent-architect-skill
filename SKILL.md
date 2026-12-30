@@ -48,16 +48,16 @@ metadata:
 | --- | --- | --- |
 | 崩溃/重启后重复扣款、重复发消息、半截 JSON 错位 | 工具部件（`ToolPart`）状态机 / 先记意图再执行 / 租约令牌防覆盖 | [01](./references/01-data-model-and-storage.md) |
 | 死循环、重试风暴、截断参数仍被执行、运行中纠正不生效 | 循环熔断上限 / 拦截未写完的输出（`finish_reason`）/ 运行中纠偏版本 | [02](./references/02-agent-loop-and-control-flow.md) |
-| 延迟与费用暴涨、KV-Cache 命中率骤降、压缩丢关键约束 | 冻结开头提示词 / 超大结果存磁盘只留摘要 / 压缩切分位置与兜底方案 | [03](./references/03-context-and-compaction.md) |
-| 越权读写、审批后参数被篡改、提示词注入外泄私有数据 | 权限固定优先级（拒绝 > 询问 > 允许）/ 审批时锁定参数指纹（防调包）/ 致命三要素隔离 | [04](./references/04-tools-permissions-and-security.md) |
-| 轻量小模型输出畸形 JSON、不调工具、思考块签名丢失 | 模型接口适配 / 改用纯文本格式解析兜底 / 保留思考块的防伪签名 | [05](./references/05-model-adapter-and-weak-models.md) |
+| 延迟与费用暴涨、KV-Cache 命中率骤降、压缩丢关键约束、摘要混入臆断 | 冻结开头提示词 / 世界状态分段增量注入 / 大结果存磁盘与可逆折叠 / 压缩来源标注与摘要核验 | [03](./references/03-context-and-compaction.md) |
+| 越权读写、审批后参数被篡改、审批疲劳、提示词注入外泄私有数据 | 权限固定优先级（拒绝 > 询问 > 允许）/ 隔离审批审查器（绑定指纹与策略版本）/ 按任务意图授权 / 致命三要素隔离 | [04](./references/04-tools-permissions-and-security.md) |
+| 轻量小模型输出畸形 JSON、不调工具、思考块签名丢失、空闲缓存失效 | 模型接口适配 / 改用纯文本格式解析兜底 / 保留思考块签名 / 空闲缓存保活、增量续接与改思考等级保缓存 | [05](./references/05-model-adapter-and-weak-models.md) |
 | 跨会话记忆串号、旧结论反复复活、Skill 占满窗口 | 按稳定主体 ID 隔离 / 按“生效时间 + 记录时间”淘汰旧结论 / 技能清单篇幅上限与去重 | [06](./references/06-memory-skills-and-knowledge.md) |
 | 验收结果不可复现、测试误报或评测环境被 Agent 污染 | 模拟回复结果可复现 / 隔离出错或环境异常的测试 / 完整记录发给模型的请求 | [07](./references/07-acceptance-test-suite.md) |
-| 多 Agent 互踩文件、同源报告误判多方印证、预算超支 | 限制只拆一层子任务 / 每个子任务用独立工作目录（Worktree）/ 固定格式交接单 / 全局预算上限 | [08](./references/08-multi-agent-orchestration.md) |
-| MCP 撑爆上下文、Code Mode 越权/逃逸/超时、插件漂移、Hooks 误跑 | 懒加载与受限代码编排（Code Mode）权限穿透/三重预算/弱模型回退 / 定义漂移检测 / 未信任目录禁跑 Hooks | [09](./references/09-mcp-plugins-and-hooks.md) |
+| 多 Agent 互踩文件、同源报告误判多方印证、预算/用量失真 | 限制嵌套深度 / `fresh` 与 `fork` 启动分离 / 共享留言板 / 独立工作目录（Worktree）/ 子代理用量归集 | [08](./references/08-multi-agent-orchestration.md) |
+| MCP 撑爆上下文、Code Mode 越权/逃逸/超时、插件漂移、守卫 Hook 崩溃放行 | 懒加载与受限代码编排（Code Mode）权限穿透 / 定义漂移检测 / 安全类守卫 Hook 故障默认拒绝（fail-closed） | [09](./references/09-mcp-plugins-and-hooks.md) |
 | 回滚后文件与对话错位、旧测试结论未失效、外部副作用重跑 | 对话与文件同时打包快照 / 隔离开已发出的外部操作 / 恢复前重新核对租约令牌 | [10](./references/10-checkpoints-undo-and-branching.md) |
 | 浏览器操作高耗 Token 或误点、多模态图片超窗 | 优先用网页文字结构的元素编号操作（少截图）/ 图片用量与总预算挂钩 | [11](./references/11-browser-computer-use-and-multimodal.md) |
-| 后台任务丢日志、定时任务（Cron）重入/漏跑、回调（Webhook）重复触发 | 靠任务编号唤醒主会话 / 按正确时区调度且防上一轮未完又开新轮 / 校验签名并按唯一编号去重 | [12](./references/12-background-tasks-routines-and-triggers.md) |
+| 后台任务丢日志、子任务孤儿泄漏、定时任务（Cron）重入/漏跑、回调（Webhook）重复触发 | 持久化任务图与自底向上中止 / 按正确时区调度防重入 / 校验签名并按唯一编号去重 | [12](./references/12-background-tasks-routines-and-triggers.md) |
 | 流式断线丢消息、跨端审批失效、语音打断误取消后端 | 按消息序号（`seq`）断点续传 / 区分“草稿”与“正式提交”审批 / 区分打断播报与取消后台任务 | [13](./references/13-channels-hitl-and-ux-streaming.md) |
 | 线上质量无声退化、自动化判定器（Judge）偏置、自改进引入回归 | 先收集真实线上错题 / 每个判定器只查一种问题且只答“通过/不通过” / 用“该抓的抓没抓住、该放的放没放过”校准判定器 | [14](./references/14-evals-observability-and-production-ops.md) |
 
@@ -88,6 +88,8 @@ metadata:
 | **`Standard`**<br>正式产品 | 面向真实用户的内部/团队应用 | 完整 **`01–07` 内核**（持久化存储、KV-Cache 与上下文压缩、多模型/弱模型适配、按需记忆与 Skills、完整 Mock 验收）+ 按需从 `08–14` 挑 **1–2 个**确实用到的扩展 | 未实际用到的 `08–14` 扩展模块（禁止提前堆砌） | 100% 保留 §4 全部 12 条不变量 |
 | **`Production`**<br>长期运行 / 商业产品 | 多租户 SaaS、7×24 自治后台、高风险商用系统 | 完整 **`01–07` 内核** + 按下方 §2.2 产品形态矩阵叠加**全部对应的 `08–14` 扩展** | 矩阵中标注为 `○` 且业务不涉及的扩展 | 100% 保留 §4 全部 12 条不变量与完整验收门禁 |
 
+> **新增进阶能力按等级启用**：各模块中标注为 `Standard / Production` 或 `Production` 的进阶机制（如来源标注与摘要核验、可逆上下文折叠、世界状态分段注入、空闲缓存保活与增量续接、安全守卫 Hook 故障默认拒绝、隔离审批审查器、任务意图授权、共享留言板、子代理形态细分与专属记忆、用量归集、持久化任务图）均按等级按需启用，**不进入 `Lite`**——`Lite` 始终保持轻量化，仅保留现有最小核心与不可妥协的安全底线。
+
 ### 2.2 全形态产品能力矩阵（Production 等级参考）
 
 图例：`●` 该形态在 **`Production`** 等级下的推荐/必选；`○` 可选/按需叠加（仅在需求明确涉及时启用）。`Lite` 与 `Standard` 请直接按上表 §2.1 裁剪，**不要**对简单的本地编程助手强制全部 11 个 `●` 模块。
@@ -114,20 +116,20 @@ metadata:
 
 | 序号与链接 | 阶段 | 触发阅读时机 | 核心产出 |
 | --- | --- | --- | --- |
-| [01 数据模型与存储](./references/01-data-model-and-storage.md) | 内核 | 建库、定义会话/消息/工具状态机与事件日志，或查恢复撕裂 | `Session/Message/Part` 模型、6 态 `ToolPart`、只追加日志、租约令牌 |
+| [01 数据模型与存储](./references/01-data-model-and-storage.md) | 内核 | 建库、定义会话/消息/工具状态机与事件日志，或查恢复撕裂 | `Session/Message/Part` 模型、6 态 `ToolPart`、只追加日志、租约令牌、来源标注与子代理用量扩展字段 |
 | [02 主循环与控制流](./references/02-agent-loop-and-control-flow.md) | 内核 | 实现执行状态机、预算熔断、取消/纠正、并发批次调度 | 单一主循环、输出截断拦截、循环检测、带版本纠偏与参数级并发分组 |
-| [03 上下文与压缩](./references/03-context-and-compaction.md) | 内核 | 排布提示词前缀、落盘大输出、预算扣减与历史压缩 | 冻结前缀组装、大结果存盘留引用、按切点结构化压缩、确定性 `basic` 兜底 |
-| [04 工具、权限与安全](./references/04-tools-permissions-and-security.md) | 内核 | 注册原子工具、实现路径/Shell 隔离、权限裁决与审批绑定 | 统一工具注册表、`deny > ask > allow` 固定优先级、参数指纹绑定审批、操作系统沙箱与致命三要素阻断 |
-| [05 模型适配与轻量小模型](./references/05-model-adapter-and-weak-models.md) | 内核 | 接入多种大模型服务、处理加密签名思考块或兼容轻量小模型 | `ModelAdapter` 协议层、前缀缓存断点、重试退避、无原生工具调用兼容方案 |
-| [06 记忆、Skills 与检索](./references/06-memory-skills-and-knowledge.md) | 内核 | 实现长期记忆、计划文件、Skill 渐进加载或混合检索 | 三层记忆与双时间轴（生效时间+记录时间）、草案归并、1% 预算 Skill 加载器、本地优先检索链路 |
-| [07 Mock 验收测试套件](./references/07-acceptance-test-suite.md) | 内核 | 内核 `01–06` 完成验收，或重构后回归验证不变量 | 零 API 确定性 Mock-Model 测试套件、反向违规验证、隔离评测与全量报告 |
-| [08 多 Agent 编排](./references/08-multi-agent-orchestration.md) | 扩展 | 需并行只读探索、干净审查或隔离写入子任务时 | 协调者/单层派生/独立工作目录（Worktree）模式、结构化交接契约、独立审查器与全局预算 |
-| [09 MCP、插件与 Hooks](./references/09-mcp-plugins-and-hooks.md) | 扩展 | 接入外部 MCP 服务、受限代码编排（Code Mode）、插件 SDK 或生命周期钩子 | 懒加载/Code Mode 隔离沙箱与权限穿透（含弱模型降级）、漂移检测、信任门禁与故障隔离事件总线 |
+| [03 上下文与压缩](./references/03-context-and-compaction.md) | 内核 | 排布提示词前缀、落盘大输出、预算扣减与历史压缩 | 冻结前缀、大结果存盘、结构化压缩与兜底、来源标注与摘要核验、可逆折叠、世界状态分段增量注入 |
+| [04 工具、权限与安全](./references/04-tools-permissions-and-security.md) | 内核 | 注册原子工具、实现路径/Shell 隔离、权限裁决与审批绑定 | 统一工具注册表、`deny > ask > allow`、指纹审批、沙箱与致命三要素阻断、隔离审批审查器、按任务意图授权 |
+| [05 模型适配与轻量小模型](./references/05-model-adapter-and-weak-models.md) | 内核 | 接入多种大模型服务、处理加密签名思考块或兼容轻量小模型 | `ModelAdapter` 协议层、缓存断点、空闲缓存保活与增量续接、改思考等级保缓存、无原生工具调用兼容 |
+| [06 记忆、Skills 与检索](./references/06-memory-skills-and-knowledge.md) | 内核 | 实现长期记忆、计划文件、Skill 渐进加载或混合检索 | 三层记忆与双时间轴、草案归并、子代理专属记忆作用域、1% 预算 Skill 加载器、本地优先检索链路 |
+| [07 Mock 验收测试套件](./references/07-acceptance-test-suite.md) | 内核 | 内核 `01–06` 完成验收，或重构后回归验证不变量 | 零 API 确定性 Mock-Model 测试套件（T01–T27）、反向违规验证、隔离评测与全量报告 |
+| [08 多 Agent 编排](./references/08-multi-agent-orchestration.md) | 扩展 | 需并行只读探索、干净审查或隔离写入子任务时 | 协调者/Worktree、独立审查器、共享留言板、子代理形态细分（`fresh`/`fork`/续接/禁写报告文件）与用量归集 |
+| [09 MCP、插件与 Hooks](./references/09-mcp-plugins-and-hooks.md) | 扩展 | 接入外部 MCP 服务、受限代码编排（Code Mode）、插件 SDK 或生命周期钩子 | 懒加载/Code Mode 隔离与权限穿透、漂移检测、信任门禁、明确阻断 vs 守卫故障默认拒绝（fail-closed） |
 | [10 检查点、回滚与分叉](./references/10-checkpoints-undo-and-branching.md) | 扩展 | 需撤销/重做、会话分叉尝试或时间旅行回放调试时 | 对话+工作区双轨原子快照、共享前段对话的分叉、外部副作用隔离与失效传播 |
 | [11 浏览器、桌面与多模态](./references/11-browser-computer-use-and-multimodal.md) | 扩展 | 需操作网页/桌面界面、解析图像文档或生成安全 UI 时 | 网页文字结构编号（Refs）+ 浏览器控制协议（CDP）主方案、视觉截图按需辅轨、多模态预算联动与隔离渲染规范 |
-| [12 后台任务与定时触发](./references/12-background-tasks-routines-and-triggers.md) | 扩展 | 需异步任务、定时例程（Cron）、外部回调（Webhook）触发或持久工作流时 | 后台执行句柄与唤醒、时区防重入调度、验签防重复触发、静默时段与熔断 |
+| [12 后台任务与定时触发](./references/12-background-tasks-routines-and-triggers.md) | 扩展 | 需异步任务、定时例程（Cron）、外部回调（Webhook）触发或持久工作流时 | 后台执行句柄与唤醒、持久化任务图与等待策略/自底向上中止、时区防重入调度、验签防重复触发与静默时段 |
 | [13 多渠道与人机协作](./references/13-channels-hitl-and-ux-streaming.md) | 扩展 | 接入即时通讯/网页/命令行/语音多端、流式推送或审批交互时 | 统一渠道适配器（`ChannelAdapter`）、按 `seq` 断线续传、草稿/提交分离审批、语音打断语义 |
-| [14 评测与生产运维](./references/14-evals-observability-and-production-ops.md) | 扩展 | 搭建生产监控、错误发现、自动化 Judge 校准与受控自改进 | 轨迹脱敏采集、单一失败模式二元 Judge、TPR/TNR 校准、回归门禁与回滚 |
+| [14 评测与生产运维](./references/14-evals-observability-and-production-ops.md) | 扩展 | 搭建生产监控、错误发现、自动化 Judge 校准与受控自改进 | 轨迹脱敏采集、子代理成本归因、单一失败模式二元 Judge、TPR/TNR 校准、回归门禁与回滚 |
 
 ### 3.2 机器可读资产（`assets/`，共 8 份）
 

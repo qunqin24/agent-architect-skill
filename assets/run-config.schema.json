@@ -60,7 +60,8 @@
         "max_underestimate_factor": { "type": "number", "minimum": 1, "maximum": 10, "default": 4 },
         "max_media_recoveries": { "type": "integer", "minimum": 0, "default": 4 },
         "background_precompute": { "type": "boolean", "default": false },
-        "reuse_prefix_for_summary": { "type": "boolean", "default": true }
+        "reuse_prefix_for_summary": { "type": "boolean", "default": true },
+        "reversible_folding_enabled": { "type": "boolean", "default": false }
       }
     },
     "loop_detection": {
@@ -84,7 +85,13 @@
         "allow_dynamic_tool_delta": { "type": "boolean", "default": true },
         "max_breakpoints": { "type": "integer", "minimum": 0, "maximum": 16, "default": 4 },
         "cache_tail_enabled": { "type": "boolean", "default": true },
-        "alert_min_hit_rate": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+        "alert_min_hit_rate": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "idle_keepalive_enabled": { "type": "boolean", "default": false },
+        "idle_keepalive_max_minutes": { "type": "integer", "minimum": 0, "maximum": 120, "default": 30 },
+        "incremental_session_resume": { "type": "boolean", "default": false },
+        "preserve_cache_on_thinking_change": { "type": "boolean", "default": true },
+        "world_state_segmented": { "type": "boolean", "default": false },
+        "refresh_volatile_after_compaction": { "type": "boolean", "default": true }
       }
     },
     "streaming": {
@@ -169,6 +176,18 @@
           "items": { "type": "string", "enum": ["critical", "security_alert"] },
           "default": ["critical", "security_alert"]
         }
+      }
+    },
+    "approval_reviewer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "mode": { "type": "string", "enum": ["shadow", "enforce"], "default": "shadow" },
+        "deny_threshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+        "max_reconsiderations": { "type": "integer", "minimum": 0, "maximum": 5, "default": 1 },
+        "allow_readonly_evidence": { "type": "boolean", "default": true },
+        "persist_shadow_reviews": { "type": "boolean", "default": true }
       }
     }
   }

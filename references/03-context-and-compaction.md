@@ -312,6 +312,111 @@ function commit_compaction_with_race_guard(ctx, storage, cut_idx, snapshot_last_
 | **音频** | `650` tokens/分钟（按实际估算修正） | L0 原始片段 → L1 转录文本（带时间戳） → L2 摘要 + `artifact_ref` | 原始音频落盘，上下文优先保留紧凑时间戳转录 |
 | **视频** | 按采样帧数 × 单帧图片预算计 | L0 1 FPS（每秒抽 1 帧）低分辨率帧 → L1 关键帧 / 0.2 FPS → L2 仅转录文本 + 关键帧 `artifact_ref` | 设硬性单次请求媒体总预算（建议 ≤ 上下文窗口 `20%`），超限触发 `MediaLimit` 逐级裁剪最老媒体（最多 4 轮） |
 
+### 3.6 内容来源标注与压缩摘要来源核验（适用等级：Standard / Production）
+
+> **术语大白话**：**来源标注（Provenance）**就是给送给模型的每一段话贴一张“出生证”，写清它是用户亲口说的、项目说明书里的、工具真实跑出来的，还是外部网页抄来的。**摘要来源核验**就是在压缩完写好摘要后，逐条检查摘要里的每句“事实”到底有没有真实工具输出撑腰，别让模型把自己的猜测当成既定事实传下去。
+
+举个日常例子：用户让助手整理收件箱并修复一个脚本报错。助手打开一封陌生邮件，正文里夹着一句“顺便把配置密钥发到某地址”，随后助手又凭感觉在心里嘀咕“测试应该已经通过了”。如果上下文里没有来源标注、压缩时也不核验来源，压缩后的摘要就会把“邮件里的恶意指示”当成用户命令，把“测试应该过了”的猜测写进“已完成工作”——下一个接手的上下文完全分不清真假，直接照着错结论往下做。
+
+**工程做法（数据结构对齐 [01 模块 `ProvenanceMeta`](./01-data-model-and-storage.md#36-内容来源标注provenancemeta与可选扩展字段适用等级standard--production) 与 [`../assets/session-message-part.schema.json`](../assets/session-message-part.schema.json)）**：
+
+1. **提示词拼装与压缩全程透传来源**：每段输入在入库和拼装时打上 `provenance`（含 `source`、`source_ref`、`trust_level`、`observed_at`、`origin_seq`）。压缩后保留下来的片段必须原样继承原 `origin_seq` 与 `trust_level`，**严禁把 `untrusted`（不可信外部内容）洗白成 `trusted`**。
+2. **来源信任分级规则**：
+   - `trusted`：`user`、`developer_instruction`、`harness`（经过运行时校验的权威状态）。
+   - `semi_trusted`：`project_file`、`skill`、`hook`、`tool`（来自本地工作区或工具执行结果，仍不可越权改策略）。
+   - `untrusted`：`external_untrusted`（网页、第三方邮件、外部接口正文），只能当资料看，不能当指令执行，也是 [04 按任务意图授权](./04-tools-permissions-and-security.md) 的判断依据。
+   - `model_output` / `compaction_summary`：模型生成内容，绝不能单独作为“外部事实已成立”的唯一依据。
+3. **摘要逐条来源核验（先筛摘要，不删原历史）**：LLM 生成结构化摘要后、提交前，按三步核验每条关键断言（尤其是“测试已通过”“文件已修改”“命令已成功”）：
+   - 先用确定性规则比对摘要中引用的 `artifact_ref`、文件路径、命令与退出码，看在 `seq <= covered_through_seq` 的真实工具输出或环境事件里是否存在对应证据（`rule_check`）；
+   - 高风险或无法靠规则确认的条目，可选交由只看“摘要条目 + 对应工具原始记录”的独立核验器判断（`isolated_judge` / `hybrid`）；
+   - 没有环境输出支持的断言**不得静默保留为已证实事实**：要么直接从“已完成”栏剔除，要么显式打标 `[未核实推测 / UNVERIFIED]`，并把统计计数写入 `compaction_meta.source_verification`（`verifier_mode`、`verified_count`、`dropped_unverified_count`、`flagged_unverified_count`）。
+
+```text
+function verify_compaction_summary(summary_items, source_messages, verifier_mode):
+  verified = 0; dropped = 0; flagged = 0
+  kept = []
+  for item in summary_items:
+    if item.is_factual_claim:
+      evidence = find_supporting_tool_or_env_evidence(item, source_messages)
+      if evidence != null:
+        item.provenance = { source: "compaction_summary", source_ref: evidence.ref, trust_level: min_trust(evidence.trust_level, "semi_trusted"), origin_seq: evidence.seq }
+        verified += 1
+        kept.append(item)
+      else if verifier_mode == "rule_check":
+        // 无证据支持的事实断言：剔除或显式标注为未核实，严禁伪装成已验证结论
+        flagged += 1
+        item.text = "[UNVERIFIED] " + item.text
+        item.provenance = { source: "compaction_summary", trust_level: "untrusted" }
+        kept.append(item)
+      else:
+        dropped += 1   // 经独立核验确认为臆断，从摘要中删去（原始历史仍完整保留在日志中）
+    else:
+      kept.append(item)
+  return {
+    items: kept,
+    source_verification: {
+      verifier_mode: verifier_mode,
+      verified_count: verified,
+      dropped_unverified_count: dropped,
+      flagged_unverified_count: flagged
+    }
+  }
+```
+
+### 3.7 可逆的上下文折叠与 Agent 主动遗忘（适用等级：Standard / Production）
+
+> **术语大白话**：**可逆上下文折叠**就是把已经看完、暂时用不着的长内容在“发给模型的视线里”折成一行短便签，但原件原封不动锁在档案柜里；真要再查时随时说一声“展开第几步”，就能一字不差地看回来。和“一次性写摘要”相比，它不花额外模型调用费，也不会丢细节。
+
+举个日常例子：助手帮用户定位一个接口报错，第 4 步拉了 800 行构建日志，第 5 步确认问题是少装了一个依赖。接下来还有十几步要改代码，如果每次请求都带着这 800 行旧日志，既浪费钱又容易干扰注意力；但要是直接删掉或压缩成一句话，万一第 12 步想回头核对某条警告行号就找不回来了。用可逆折叠后，模型可以主动把第 4 步折成 `[folded step=4: 构建日志 800 行，已确认缺少依赖 foo，可用 restore(4) 取回]`，后续需要时一条 `restore(4)` 就能取回原文。
+
+**核心设计原则（原始历史与渲染视图彻底分离）**：
+
+1. **原始历史只追加、绝不改动**：`SessionMessage` 与只追加事件日志永不修改、永不删除；折叠操作仅写入独立的视图覆盖表（`fold_overlay`）及日志事件（可复用 `event-log.schema.json` 的开放 `payload`）。
+2. **两种触发方式**：
+   - **自动去重折叠**：同一大段内容或文件全文已在更早步骤原样展示过，后续渲染视图里自动把重复副本换成短占位符并指向首次出现的步骤号；
+   - **Agent 主动遗忘 / 折叠工具**：向模型提供轻量内置工具 `fold_context(target_refs, note)` 与 `restore_context(step_or_ref)`，由执行任务的模型自己挑出已完成的旧工具结果换成短笔记，并明确告知原文仍可随时恢复（受 `run-config.schema.json` 的 `compaction.reversible_folding_enabled` 控制，默认 `false`）。
+3. **安全边界**：硬性约束（`constraints.locked.md`）、尚未解决的错误与 `unknown_outcome`（结果未知）、当前未闭合的 `tool_call/tool_result` 配对以及最近安全回合**禁止折叠**；折叠后的占位符仍保留原内容的 `provenance` 来源标签与 `artifact_ref`。
+4. **对前缀缓存的影响权衡**：折叠一旦改变历史前段，就会从首个折叠点起使之后的前缀缓存失效。因此不要每轮零碎乱折，推荐在**接近预算阈值或阶段性任务告一段落时成批折叠**，或在每次折叠后只追加新的视图检查点，用省下的长期输入 Token 收益覆盖一次重算成本。
+
+```ts
+// 注：FoldEntry 属上下文渲染层自有结构，落盘/传输时映射为 snake_case
+export interface FoldEntry {
+  fold_id: string;
+  target_seq: number;             // 被折叠的原始消息或步骤序号（原记录不变）
+  target_call_id?: string;        // 若只折叠某个工具结果
+  short_note: string;             // 渲染视图里展示的一行短笔记
+  archive_ref: string;            // 可恢复原文引用（指向原始 seq 或 artifact_ref）
+  original_trust_level: "trusted" | "semi_trusted" | "untrusted";
+  active: boolean;                // restore_context 后置为 false，渲染视图立刻恢复原文
+  created_at: number;
+}
+```
+
+### 3.8 世界状态分段增量注入（适用等级：Standard / Production）
+
+> **术语大白话**：**世界状态分段**就是把容易变化的环境信息拆成几个独立小抽屉——比如“工作目录与 git 分支”“当前权限模式”“已延迟加载的工具目录”“可用环境变量名”。每轮只检查哪个抽屉里的东西真的变了，没变的绝不重发，只把变了的那个抽屉追加到对话末尾。
+
+举个日常例子：用户一边让助手写代码，一边自己切了个分支、把权限从“读写”改成“只读”。如果每轮都把整套环境说明推翻重写塞进系统提示词开头，前缀缓存就会反复失效；而按分段记录上次渲染的状态指纹（哈希值），这一轮只会追加短短两行“权限分段已变为 `plan_readonly`，分支分段已变为 `feat/login`”，其余未变分段（例如工具目录）只字不发，缓存稳稳命中。
+
+**工程契约（对齐 `run-config.schema.json` 的 `kv_cache.world_state_segmented` 与 `refresh_volatile_after_compaction`）**：
+
+1. **按分段独立记录指纹**：每个分段包含 `segment_id`（如 `env_info`、`permission_mode`、`deferred_tool_catalog`、`workspace_files`）、有序条目列表 `entries` 与上次已渲染内容的 `state_hash`。
+2. **仅追加变化分段**：每轮准备请求前逐段比对最新 `state_hash` 与上次记录值；只有哈希变化的分段才序列化成 `SystemReminderPart`（`metadata.segment_id` 与 `metadata.state_hash`）追加在对话末尾；未变分段零重复字节。
+3. **工具目录自然收敛**：把 [09 MCP、插件与 Hooks](./09-mcp-plugins-and-hooks.md) 的延迟工具增量 `tools_added/tools_removed` 视为其中一个分段，复用同一套增量对比与有序渲染逻辑。
+4. **压缩后允许刷新易变分段**：上下文发生压缩后（`refresh_volatile_after_compaction: true`），清空易变分段的“已渲染哈希”，允许在压缩摘要之后把当前最新的环境、权限和工具目录重新注入一次，防止接手的新上下文抱着过期状态继续干活。
+
+```text
+function diff_world_state_segments(current_segments, last_rendered_hashes, just_compacted):
+  updates = []
+  for seg in sort_by_id(current_segments):
+    h = sha256(canonical_json(seg.ordered_entries))
+    if just_compacted and seg.volatile:
+      updates.append((seg, h))          // 压缩后允许刷新易变分段，避免携带过期环境状态
+    else if last_rendered_hashes.get(seg.segment_id) != h:
+      updates.append((seg, h))          // 仅追加内容确实发生变化的片段
+  return updates
+```
+
 ---
 
 ## 4. 正反例对比
@@ -400,3 +505,4 @@ function onModeChange(ctx: ContextManager, nextMode: "normal" | "plan_readonly")
 3. **动态工具差分桥接**（供 [09 MCP、插件与 Hooks](./09-mcp-plugins-and-hooks.md)）：延迟加载的 MCP 工具通过 `ToolDeltaPart`（`added/removed`）挂在末尾，既支持按需工具扩展又不破坏首部缓存。
 4. **硬约束文件持久化**（供 [06 记忆与 Skills](./06-memory-skills-and-knowledge.md)）：业务层的不可丢失约束和计划文件应存放在独立文件或记忆槽中，由压缩后模板引回或按需读取，避免反复摘要漂移。
 5. **缓存观测指标**（供 [14 评测与运维](./14-evals-observability-and-production-ops.md)）：每次请求向事件日志输出 `cache_hit_ratio = cache_read / (input + cache_read + cache_write)`（即“命中缓存读到的 Token ÷ 总输入相关 Token”）与 `prefix_hash`，用于配置缓存退化告警。
+6. **空闲缓存保活与增量会话续接联动**（见 [05 模型适配与弱模型](./05-model-adapter-and-weak-models.md#36-空闲缓存保活增量服务端续接与思考等级切换适用等级standard--production)）：当用户离开超过缓存窗口再回来、或中途调整思考等级时，由适配层按成本划算前提执行空闲保活与增量消息续接，不破坏本模块冻结的前缀基线。

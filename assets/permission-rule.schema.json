@@ -90,7 +90,23 @@
         "scope": { "type": "string", "enum": ["once", "session", "persistent"] },
         "explicit_only": { "type": "boolean", "default": false },
         "expires_at": { "type": "integer", "minimum": 0 },
-        "resolved_at": { "type": "integer", "minimum": 0 }
+        "resolved_at": { "type": "integer", "minimum": 0 },
+        "reviewer_verdict": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verdict", "mode", "payload_hash", "policy_version"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["approve", "deny", "escalate_human"] },
+            "mode": { "type": "string", "enum": ["shadow", "enforce"] },
+            "reviewer_model_id": { "type": "string", "minLength": 1 },
+            "deny_score": { "type": "number", "minimum": 0, "maximum": 1 },
+            "reconsideration_count": { "type": "integer", "minimum": 0 },
+            "payload_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "policy_version": { "type": "integer", "minimum": 1 },
+            "evidence_refs": { "type": "array", "items": { "type": "string" } },
+            "rationale": { "type": "string", "maxLength": 2048 }
+          }
+        }
       }
     },
     "PermissionRule": {

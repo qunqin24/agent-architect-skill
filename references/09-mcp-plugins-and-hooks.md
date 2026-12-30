@@ -318,6 +318,50 @@ export interface PluginContext {
 - **背压保护（Backpressure）**：观测类钩子（`on_compaction`、`on_event`）在类型层面禁止抛出阻断错误，并使用有界队列缓冲。如果消费者处理不过来、队列满了，就丢弃最旧的低优先级事件并累加计数，防止内存被撑爆。
 - **外部子进程隔离**：用户配置的外部脚本钩子必须在独立子进程中运行，通过标准输入输出（stdin/stdout）传递 JSON 消息，不继承敏感凭据环境变量，并严格执行超时强杀和输出截断。
 
+#### 3.4.1 明确阻断信号 vs 守卫自身故障的失败语义（适用等级：Standard / Production）
+
+> **术语大白话**：**fail-closed（失败拒绝 / 默认闭锁）**就是“门卫自己晕倒了，大门必须先关着，不能让所有人趁乱闯进去”；**fail-open（失败放行）**则是“拍照记录员相机坏了，不影响大家正常进出”。
+
+举个日常例子：团队写了一个安全守卫 Hook（挂在 `before_tool`），用来拦截删除数据库或外泄密钥的命令。脚本约定“返回退出码 `2` 才表示拦截”。某天有人部署时不小心跑了 `chmod -x` 去掉了它的可执行权限，或者脚本里改出了一个语法错误崩溃退出（退出码 `126` / `1`）。如果系统天真地认为“只要退出码不是 `2` 就算放行”，安全守卫一旦坏掉就会彻底形同虚设，危险命令全部溜过去！
+
+因此，必须严格把**明确阻断信号**、**明确放行**与**守卫自身故障**拆开归类，并按 Hook 类别决定最终动作：
+
+| 子进程 / Hook 退出或输出情形 | 归类结果 | 安全守卫类 Hook（如 `before_tool` 及策略守卫） | 非安全观测/辅助类 Hook（如 `on_event`、`on_compaction`、`after_tool`） |
+| --- | --- | --- | --- |
+| 结构化返回 `action: "deny"` 或退出码 **`2`** | `explicit_deny`（明确阻断） | **拒绝（`deny`）**，返回原因并记录审计 | 不适用（观测类无阻断权） |
+| 退出码 `0` 且输出合法 `action: "allow"` / `"annotate"`（或约定允许的空输出） | `explicit_allow`（明确放行） | 放行（若含 `updatedArgs` 必重验 Schema 与权限） | 正常应用 |
+| 其他非零退出码（如 `1`、`126`、`127`）、被信号杀死 | `guard_crash`（脚本崩溃/异常退出） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
+| 丢失可执行权限（`EACCES`）、脚本不存在（`ENOENT`） | `guard_spawn_error`（启动失败） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
+| 超过 `timeoutMs` 被强杀 | `guard_timeout`（执行超时） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
+| 输出畸形/无法解析的 JSON、字段缺失或被截断 | `guard_bad_output`（输出解析失败） | **默认拒绝（fail-closed → `deny`）** | 隔离告警（fail-open），主循环继续 |
+
+```text
+function classify_hook_outcome(is_security_guard, spawn_err, timed_out, signal, exit_code, stdout):
+  if spawn_err != null:
+    return is_security_guard ? deny("guard_spawn_error: " + spawn_err.code) : isolate_warn("spawn_error")
+  if timed_out or signal != null:
+    return is_security_guard ? deny("guard_timeout_or_signal") : isolate_warn("timeout_or_signal")
+  if exit_code == 2:
+    // 明确阻断信号（退出码 2）：仅对有阻断权的安全守卫类 Hook 生效；观测/辅助类无阻断权，只记录告警
+    return is_security_guard
+      ? deny(extract_reason_or_default(stdout, "blocked_by_hook_exit_2"))
+      : isolate_warn("non_blocking_hook_exit_2_ignored")
+  if exit_code != 0:
+    // 其他非零退出码（1/126/127 等）：对安全守卫绝不能当作放行！
+    return is_security_guard ? deny("guard_nonzero_exit_" + exit_code) : isolate_warn("nonzero_exit_" + exit_code)
+  parsed = parse_hook_json_strict(stdout)
+  if parsed.is_err():
+    return is_security_guard ? deny("guard_bad_output") : isolate_warn("bad_output")
+  if parsed.value.action == "deny":
+    // 结构化 action: "deny" 同样仅对有阻断权的安全守卫类 Hook 生效；观测/辅助类只记录告警不阻断主流程
+    return is_security_guard
+      ? deny(parsed.value.reason ?? "blocked_by_hook")
+      : isolate_warn("non_blocking_hook_deny_ignored")
+  return allow_or_annotate(parsed.value)
+```
+
+> **设计提示**：如果用户确实配置了某个“非关键提示类脚本”且不希望它故障时拦住工具调用，必须在注册时显式标为 `is_security_guard: false` 并降级到非阻断挂点（如 `after_tool` 或 `on_event`）；**凡是挂在 `before_tool` 上的守卫脚本，一律默认为 `is_security_guard: true`（fail-closed）**。
+
 ```ts
 // 观测类 EventBus 背压与子进程 Hook 最小线协议
 export interface EventBusOptions {
