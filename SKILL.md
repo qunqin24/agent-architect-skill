@@ -54,7 +54,7 @@ metadata:
 | 跨会话记忆串号、旧结论反复复活、Skill 占满窗口 | 按稳定主体 ID 隔离 / 按“生效时间 + 记录时间”淘汰旧结论 / 技能清单篇幅上限与去重 | [06](./references/06-memory-skills-and-knowledge.md) |
 | 验收结果不可复现、测试误报或评测环境被 Agent 污染 | 模拟回复结果可复现 / 隔离出错或环境异常的测试 / 完整记录发给模型的请求 | [07](./references/07-acceptance-test-suite.md) |
 | 多 Agent 互踩文件、同源报告误判多方印证、预算超支 | 限制只拆一层子任务 / 每个子任务用独立工作目录（Worktree）/ 固定格式交接单 / 全局预算上限 | [08](./references/08-multi-agent-orchestration.md) |
-| MCP 撑爆上下文、第三方插件漂移越权、Hooks 误跑 | 工具用到再加载（懒加载）/ 检测工具定义是否被悄悄篡改 / 未信任目录禁止自动跑 Hooks | [09](./references/09-mcp-plugins-and-hooks.md) |
+| MCP 撑爆上下文、Code Mode 越权/逃逸/超时、插件漂移、Hooks 误跑 | 懒加载与受限代码编排（Code Mode）权限穿透/三重预算/弱模型回退 / 定义漂移检测 / 未信任目录禁跑 Hooks | [09](./references/09-mcp-plugins-and-hooks.md) |
 | 回滚后文件与对话错位、旧测试结论未失效、外部副作用重跑 | 对话与文件同时打包快照 / 隔离开已发出的外部操作 / 恢复前重新核对租约令牌 | [10](./references/10-checkpoints-undo-and-branching.md) |
 | 浏览器操作高耗 Token 或误点、多模态图片超窗 | 优先用网页文字结构的元素编号操作（少截图）/ 图片用量与总预算挂钩 | [11](./references/11-browser-computer-use-and-multimodal.md) |
 | 后台任务丢日志、定时任务（Cron）重入/漏跑、回调（Webhook）重复触发 | 靠任务编号唤醒主会话 / 按正确时区调度且防上一轮未完又开新轮 / 校验签名并按唯一编号去重 | [12](./references/12-background-tasks-routines-and-triggers.md) |
@@ -109,7 +109,7 @@ metadata:
 | [06 记忆、Skills 与检索](./references/06-memory-skills-and-knowledge.md) | 内核 | 实现长期记忆、计划文件、Skill 渐进加载或混合检索 | 三层记忆与双时间轴（生效时间+记录时间）、草案归并、1% 预算 Skill 加载器、本地优先检索链路 |
 | [07 Mock 验收测试套件](./references/07-acceptance-test-suite.md) | 内核 | 内核 `01–06` 完成验收，或重构后回归验证不变量 | 零 API 确定性 Mock-Model 测试套件、反向违规验证、隔离评测与全量报告 |
 | [08 多 Agent 编排](./references/08-multi-agent-orchestration.md) | 扩展 | 需并行只读探索、干净审查或隔离写入子任务时 | 协调者/单层派生/独立工作目录（Worktree）模式、结构化交接契约、独立审查器与全局预算 |
-| [09 MCP、插件与 Hooks](./references/09-mcp-plugins-and-hooks.md) | 扩展 | 接入外部 MCP 服务、第三方插件 SDK 或生命周期钩子 | 懒加载/定义漂移检测、工作区信任门禁、可撤销插件与出错不拖垮主流程的事件分发 |
+| [09 MCP、插件与 Hooks](./references/09-mcp-plugins-and-hooks.md) | 扩展 | 接入外部 MCP 服务、受限代码编排（Code Mode）、插件 SDK 或生命周期钩子 | 懒加载/Code Mode 隔离沙箱与权限穿透（含弱模型降级）、漂移检测、信任门禁与故障隔离事件总线 |
 | [10 检查点、回滚与分叉](./references/10-checkpoints-undo-and-branching.md) | 扩展 | 需撤销/重做、会话分叉尝试或时间旅行回放调试时 | 对话+工作区双轨原子快照、共享前段对话的分叉、外部副作用隔离与失效传播 |
 | [11 浏览器、桌面与多模态](./references/11-browser-computer-use-and-multimodal.md) | 扩展 | 需操作网页/桌面界面、解析图像文档或生成安全 UI 时 | 网页文字结构编号（Refs）+ 浏览器控制协议（CDP）主方案、视觉截图按需辅轨、多模态预算联动与隔离渲染规范 |
 | [12 后台任务与定时触发](./references/12-background-tasks-routines-and-triggers.md) | 扩展 | 需异步任务、定时例程（Cron）、外部回调（Webhook）触发或持久工作流时 | 后台执行句柄与唤醒、时区防重入调度、验签防重复触发、静默时段与熔断 |

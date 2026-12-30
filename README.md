@@ -33,7 +33,7 @@ npx skills add qunqin24/agent-architect-skill -g
 .
 ├── SKILL.md                                           # 总控入口与渐进披露路由（234 行）
 ├── SKILL-SINGLE-FILE.md                               # 单文件合并兜底版（用于不支持多文件读取的环境）
-├── references/                                        # 14 份深度工程模块（共 6,036 行）
+├── references/                                        # 14 份深度工程模块（共 6,864 行）
 │   ├── 01-data-model-and-storage.md                   # 内核：Session→Message→Part、6 态 ToolPart、Append-Only 日志
 │   ├── 02-agent-loop-and-control-flow.md              # 内核：主循环、流式打断、死循环熔断、带版本 Steering
 │   ├── 03-context-and-compaction.md                   # 内核：KV-Cache 前缀冻结、大结果落盘、结构化压缩与确定性兜底
@@ -42,7 +42,7 @@ npx skills add qunqin24/agent-architect-skill -g
 │   ├── 06-memory-skills-and-knowledge.md              # 内核：双时间轴记忆、Skills 1% 预算渐进加载、混合检索
 │   ├── 07-acceptance-test-suite.md                    # 内核：零 API 确定性 Mock-Model 验收与反向失效测试
 │   ├── 08-multi-agent-orchestration.md                # 扩展：Subagent 隔离、Worktree 并行写入、独立审查、Handoff
-│   ├── 09-mcp-plugins-and-hooks.md                    # 扩展：MCP 懒加载、Schema 漂移检测、插件 SDK、Hooks/EventBus
+│   ├── 09-mcp-plugins-and-hooks.md                    # 扩展：MCP 懒加载、受限代码编排（Code Mode）、Schema 漂移检测、插件 SDK、Hooks/EventBus
 │   ├── 10-checkpoints-undo-and-branching.md           # 扩展：对话+工作区双轨原子快照、Undo/Revert、会话分叉
 │   ├── 11-browser-computer-use-and-multimodal.md      # 扩展：无障碍树 Refs/CDP、桌面 GUI、多模态预算与安全渲染
 │   ├── 12-background-tasks-routines-and-triggers.md   # 扩展：后台异步任务、Cron 例程、Webhook 触发、静默时段
